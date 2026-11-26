@@ -1,0 +1,21 @@
+{
+  "name": "dsh-promptbox",
+  "version": "1.0.0",
+  "description": "PromptBox（提示词盒子）— DeepSeek Harness (DSH) Web 客户端插件：提示词库、快捷收藏、导入导出",
+  "keywords": ["dsh", "deepseek-harness", "plugin", "prompt", "promptbox", "提示词"],
+  "license": "MIT",
+  "type": "module",
+  "main": "src/core/store.ts",
+  "repository": { "type": "git", "url": "git+https://github.com/Mougic/dsh-promptbox.git" },
+  "engines": { "node": ">=22" },
+  "dsh": {
+    "id": "prompt-box",
+    "name": "PromptBox",
+    "nameZh": "提示词盒子",
+    "bundles": { "host": null, "client": "./src/client/index.ts" }
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test src/tests/*.test.ts",
+    "bench": "node --experimental-strip-types --test src/tests/benchmark.test.ts"
+  }
+}

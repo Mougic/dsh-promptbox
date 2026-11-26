@@ -1,0 +1,54 @@
+// PromptBox 数据模型（规格 2.2）
+export type BuiltinTab = "quick" | "all" | "import" | "primary";
+
+export interface Category {
+  id: string; // builtin 固定 id 或 cat_xxx
+  name: string;
+  nameEn?: string;
+  builtin?: BuiltinTab;
+  order: number;
+}
+
+export interface Card {
+  id: string; // pp_xxx
+  presetId?: string;
+  presetVersion?: number;
+  userModified?: boolean;
+  /** 预置卡有更新但用户已修改，升级时不覆盖时的提示标记（规格 3.8） */
+  presetHasUpdate?: boolean;
+  title: string;
+  titleEn?: string;
+  prompt: string;
+  promptEn?: string;
+  categoryId: string;
+  tags: string[];
+  badges: string[];
+  order: number;
+  createdAt: number;
+  updatedAt: number;
+  usageCount: number;
+  lastUsedAt?: number;
+  deletedAt?: number;
+  sourceCardId?: string;
+}
+
+export interface State {
+  version: 1;
+  revision: number;
+  categories: Category[];
+  cards: Card[];
+  /** 用户删除过的预置卡 presetId，升级时不复活（规格 3.8），上限 200 LRU */
+  dismissedPresetIds?: string[];
+  /** 用户删除过的预置分类 id，升级时分类与其下预置卡均不复活，上限 200 LRU */
+  dismissedPresetCats?: string[];
+}
+
+export interface UIPrefs {
+  activeCategoryId: string;
+  tagFilter: string;
+  locale: "auto" | "zh" | "en";
+  searchHistory: string[];
+  lastCategoryId: string;
+  draftConflictPolicy?: "ask" | "append" | "replace";
+  draftConflictUntil?: number;
+}

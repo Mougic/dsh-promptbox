@@ -1,0 +1,563 @@
+// store.ts — PromptBox 数据层唯一入口（规格 2.3-2.8）
+import type { Card, State, Category } from "./types.ts";
+import { PRESET_TABS } from "./presets.ts";
+
+export interface StorageLike {
+  getItem(k: string): string | null;
+  setItem(k: string, v: string): void;
+  removeItem(k: string): void;
+}
+
+export const KEYS = {
+  state: "dsh.prompt-Box.state.v1",
+  v0Backup: "dsh.prompt-Box.state.v0.backup",
+  ui: "dsh.prompt-Box.ui.v1",
+  backup: "dsh.prompt-Box.backup.v1",
+} as const;
+
+export const LIMITS = {
+  recentDeleted: 200,
+  searchHistory: 10,
+  dismissedPresets: 200,
+  capacityWarnRatio: 0.8,
+  retentionDays: 30,
+} as const;
+
+let uid = 0;
+export function genId(prefix: string): string {
+  return prefix + "_" + Date.now().toString(36) + (++uid).toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+// 内置分类 id（规格 3.2③）：集中定义，避免各处硬编码字符串
+export const BUILTIN_IDS = {
+  quick: "cat_quick",
+  all: "cat_all",
+  import: "cat_import",
+} as const;
+
+// 空状态：全新安装时的初始结构（快捷区 → 全部 → 新导入）
+export function emptyState() {
+  return {
+    version: 1 as const,
+    revision: 0,
+    categories: [
+      { id: BUILTIN_IDS.quick, name: "快捷区", nameEn: "Quick Access", builtin: "quick" as const, order: 0 },
+      { id: BUILTIN_IDS.all, name: "全部", nameEn: "All", builtin: "all" as const, order: 1 },
+      { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import" as const, order: 999900 },
+    ],
+    cards: [],
+    dismissedPresetIds: [],
+  };
+}
+
+// UTF-8 字节数估算（规格 2.5 容量监控）
+export function estimateBytes(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    n += c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+  }
+  return n;
+}
+
+// localStorage 常见配额 5MB；写入前按比例预警（规格 2.5）
+export const STORAGE_QUOTA_BYTES = 5 * 1024 * 1024;
+
+// ---------- 迁移（规格 2.3：原子、幂等、可回滚） ----------
+export function migrate(raw, storage: any, now = Date.now()) {
+  if (!raw) return null;
+  let p;
+  try { p = JSON.parse(raw); } catch { return null; }
+  if (p && p.version === 1) return p;
+  const isOld = p && Array.isArray(p.categories) && p.categories.every((c) => typeof c === "string");
+  if (!isOld) return null;
+  try {
+    storage.setItem(KEYS.v0Backup, raw); // 迁移前整份备份，保留旧键由调用方处理
+    const catMap = new Map();
+    const categories = [importTab()];
+    let ord = 100;
+    for (const name of p.categories) {
+      if (!name || categories.some((c) => c.name === name)) continue;
+      // 与预置主 Tab 同名的旧分类：复用预置 id（避免迁移后出现两个同名 Tab，规格 3.8）
+      const preset = PRESET_TABS.find((t) => t.name === name && t.builtin === "primary");
+      const id = preset ? preset.id : genId("cat");
+      catMap.set(name, id);
+      categories.push({ id, name, nameEn: preset?.nameEn, builtin: preset?.builtin, order: ord * 100 } as any);
+      ord += 1;
+    }
+    let cardOrd = 100;
+    const cards = (p.cards || []).map((c) => ({
+      id: c.id || genId("pp"),
+      title: String(c.title ?? ""),
+      prompt: String(c.content ?? c.prompt ?? ""),
+      categoryId: catMap.get(c.category) || BUILTIN_IDS.import,
+      tags: Array.isArray(c.tags) ? c.tags.filter((t) => typeof t === "string") : [],
+      badges: Array.isArray(c.badges) ? c.badges : [],
+      order: cardOrd,
+      createdAt: c.createdAt ?? now,
+      updatedAt: c.updatedAt ?? now,
+      usageCount: c.usageCount ?? 0,
+    }));
+    return { version: 1, revision: 1, categories, cards, dismissedPresetIds: [] };
+  } catch {
+    return null; // 失败保留旧键，调用方 Toast
+  }
+}
+
+function importTab() {
+  return { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import", order: 999900 };
+}
+
+// ---------- 标签索引（规格 3.2②） ----------
+export function buildTagIndex(cards) {
+  const idx = new Map();
+  for (const c of cards) {
+    if (c.deletedAt) continue;
+    for (const t of c.tags || []) {
+      let s = idx.get(t);
+      if (!s) { s = new Set(); idx.set(t, s); }
+      s.add(c.id);
+    }
+  }
+  return idx;
+}
+
+// ---------- 搜索（3.2②） ----------
+export function searchCards(cards, query, tag, tagIndex) {
+  const kw = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let pool = cards.filter((c) => !c.deletedAt);
+  if (tag) {
+    const ids = tagIndex && tagIndex.get(tag);
+    pool = pool.filter((c) => (ids ? ids.has(c.id) : c.tags.includes(tag)));
+  }
+  if (!kw.length) { return pool; }
+  return pool.filter((c) =>
+    kw.every((k) =>
+      c.title.toLowerCase().includes(k) ||
+      c.prompt.toLowerCase().includes(k) ||
+      c.tags.some((t) => t.toLowerCase().includes(k)),
+    ),
+  );
+}
+
+// ---------- order 规则（2.6） ----------
+export function nextOrder(cards, categoryId) {
+  const max = Math.max(0, ...cards.filter((c) => c.categoryId === categoryId && !c.deletedAt).map((c) => c.order));
+  return max + 100;
+}
+
+// 相邻 order 差 < 1 时才需要全量重排（规格 2.6）
+export function needsReorder(cards, categoryId) {
+  const list = cards.filter((c) => c.categoryId === categoryId && !c.deletedAt)
+    .sort((a, b) => a.order - b.order);
+  for (let i = 1; i < list.length; i++) {
+    if (list[i].order - list[i - 1].order < 1) return true;
+  }
+  return false;
+}
+
+// 相邻差 <1 触发全量重排为 100、200...
+export function normalizeOrder(cards, categoryId) {
+  const list = cards.filter((c) => c.categoryId === categoryId && !c.deletedAt)
+    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  list.forEach((c, i) => { c.order = (i + 1) * 100; });
+  return list;
+}
+
+// ---------- Store：CRUD 唯一入口（2.8） ----------
+export class Store {
+  storage;
+  state;
+  listeners;
+  tagIndex;
+  readOnly = false; // 多标签冲突未确认前为 true，拦截一切写（规格 2.4）
+  migrated = false; // 本次启动是否执行了旧数据迁移（bootstrapState 标记，UI 据此 Toast）
+  migrateFailed = false; // 迁移失败标记：UI 提示「数据迁移失败，已保留原始数据」
+  presetInjected = false; // 本次启动预置有实质变化（已写盘）
+  storageFull = false; // 启动时写盘失败（存储满），只读降级
+  persistSuppressed = false; // 迁移失败时抑制持久化，保护原始数据
+  _conflictHandler: any = null;
+
+  constructor(storage, state) {
+    this.storage = storage;
+    this.state = state || Store.load(storage) || emptyState();
+    this.listeners = new Set();
+    // 标签索引：随写操作增量维护（规格 3.2②，避免每次全量扫 cards）
+    this.tagIndex = buildTagIndex(this.state.cards);
+  }
+
+  // 从 localStorage 读取已迁移的新结构；无数据或结构非法返回 null
+  static load(storage) {
+    const raw = storage.getItem(KEYS.state);
+    if (!raw) return null;
+    try { const p = JSON.parse(raw); if (p && p.version === 1) return p; } catch {}
+    return null;
+  }
+
+  save() {
+    if (this.persistSuppressed) return; // 迁移失败保护：不覆盖原始数据
+    this._assertWritable();
+    this.state.revision += 1;
+    try {
+      this.storage.setItem(KEYS.state, JSON.stringify(this.state));
+    } catch {
+      throw new Error("STORAGE_FULL"); // 调用方 Toast「本地存储已满…」
+    }
+    for (const fn of this.listeners) fn(this.state);
+  }
+
+  // ---------- 多标签并发检测（规格 2.4） ----------
+  // 监听 storage 事件：外部 revision 更新时回调；用户确认后调 reload()，未确认前本实例只读。
+  // 仅浏览器环境有效（Node 无 storage 事件）；返回取消监听函数。
+  watchExternalChanges(onConflict) {
+    if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+      return () => {}; // 非浏览器环境为空操作
+    }
+    this._conflictHandler = (e: any) => {
+      if (e.key !== KEYS.state || !e.newValue) return;
+      try {
+        const external = JSON.parse(e.newValue);
+        if (external.revision > this.state.revision) {
+          this.readOnly = true; // 未确认前只读
+          onConflict(external.revision);
+        }
+      } catch { /* 外部数据非法，忽略 */ }
+    };
+    window.addEventListener("storage", this._conflictHandler);
+    return () => window.removeEventListener("storage", this._conflictHandler);
+  }
+
+  // 用户确认「另一标签页已修改，是否重新加载？」后调用
+  reload() {
+    const fresh = Store.load(this.storage);
+    if (fresh) {
+      this.state = fresh;
+      this.tagIndex = buildTagIndex(this.state.cards);
+      this.readOnly = false;
+      for (const fn of this.listeners) fn(this.state);
+    }
+    return Boolean(fresh);
+  }
+
+  // 只读模式下拦截所有写操作
+  _assertWritable() {
+    if (this.readOnly) throw new Error("READ_ONLY");
+  }
+
+  onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+
+  // ---------- 悬空 categoryId 校正（规格 3.2③：无卡片指向不存在的分类） ----------
+  // 指向不存在分类的活跃卡归入「新导入」。返回校正卡数。
+  repairDanglingCards() {
+    const catIds = new Set(this.state.categories.map((c) => c.id));
+    let n = 0;
+    for (const c of this.state.cards) {
+      if (!c.deletedAt && !catIds.has(c.categoryId)) {
+        c.categoryId = BUILTIN_IDS.import;
+        c.updatedAt = Date.now();
+        n++;
+      }
+    }
+    if (n) this.save();
+    return n;
+  }
+
+  // 卡片
+  addCard(data) {
+    // 标题必填（规格 3.3：空不允许保存），与 updateCard 口径一致
+    if (!data || !String(data.title ?? "").trim()) throw new Error("TITLE_REQUIRED");
+    const now = Date.now();
+    if (!data.categoryId || !this.state.categories.some((c) => c.id === data.categoryId)) {
+      data.categoryId = BUILTIN_IDS.import;
+    }
+    const card = {
+      id: genId("pp"), title: data.title, prompt: data.prompt || "",
+      titleEn: data.titleEn, promptEn: data.promptEn,
+      categoryId: data.categoryId, tags: dedupe(data.tags || []),
+      badges: data.badges || [], order: nextOrder(this.state.cards, data.categoryId),
+      createdAt: now, updatedAt: now, usageCount: 0,
+      presetId: data.presetId, presetVersion: data.presetVersion,
+      userModified: data.userModified, sourceCardId: data.sourceCardId,
+    };
+    // 新建卡默认把所属分类名加入 tags（3.2⑤）
+    const cat = this.state.categories.find((c) => c.id === card.categoryId);
+    if (cat && !card.tags.includes(cat.name)) card.tags.push(cat.name);
+    this.state.cards.push(card);
+    this.save();
+    return card;
+  }
+
+  updateCard(id, patch) {
+    const c = this.state.cards.find((x) => x.id === id);
+    if (!c || c.deletedAt) return null;
+    if (patch.title != null) { if (!String(patch.title).trim()) return null; c.title = patch.title; } // 标题必填
+    if (patch.prompt != null) c.prompt = patch.prompt;
+    if (patch.titleEn != null) c.titleEn = patch.titleEn;
+    if (patch.promptEn != null) c.promptEn = patch.promptEn;
+    if (patch.tags != null) c.tags = dedupe(patch.tags);
+    if (patch.categoryId != null) c.categoryId = patch.categoryId;
+    c.updatedAt = Date.now();
+    c.userModified = true; // 编辑预置卡后不再跟随升级（3.8）
+    this.save();
+    return c;
+  }
+
+  removeCard(id) { // 软删
+    const c = this.state.cards.find((x) => x.id === id);
+    if (!c || c.deletedAt) return null;
+    c.deletedAt = Date.now();
+    // 删除预置卡：记入 dismissedPresetIds，升级时不复活（规格 3.8）
+    if (c.presetId) this.dismissPreset(c.presetId);
+    this.save();
+    this.enforceRecentDeletedLimit();
+    return c;
+  }
+
+  // 记录用户删除过的预置卡（上限 200，LRU 清理）
+  dismissPreset(presetId) {
+    const list = this.state.dismissedPresetIds || (this.state.dismissedPresetIds = []);
+    if (!list.includes(presetId)) list.push(presetId);
+    while (list.length > LIMITS.dismissedPresets) list.shift();
+  }
+
+  enforceRecentDeletedLimit() { // 上限 200，LRU 清理（2.5）
+    const del = this.state.cards.filter((c) => c.deletedAt)
+      .sort((a, b) => a.deletedAt - b.deletedAt);
+    while (del.length > LIMITS.recentDeleted) {
+      const old = del.shift();
+      this.state.cards = this.state.cards.filter((c) => c.id !== old.id);
+    }
+  }
+
+  // 超过保留期的已删卡自动清理（规格 3.6：保留 30 天）
+  purgeExpiredDeleted(now = Date.now()) {
+    const deadline = now - LIMITS.retentionDays * 24 * 3600 * 1000;
+    const expired = this.state.cards.filter((c) => c.deletedAt && c.deletedAt < deadline);
+    if (!expired.length) return 0;
+    const ids = new Set(expired.map((c) => c.id));
+    this.state.cards = this.state.cards.filter((c) => !ids.has(c.id));
+    this.save();
+    return expired.length;
+  }
+
+  purgeCard(id) {
+    this.state.cards = this.state.cards.filter((c) => c.id !== id);
+    this.save();
+  }
+
+  clearRecentDeleted() {
+    this.state.cards = this.state.cards.filter((c) => !c.deletedAt);
+    this.save();
+  }
+
+  restoreCard(id) { // 3.6：恢复，原分类不存在则归新导入
+    const c = this.state.cards.find((x) => x.id === id && x.deletedAt);
+    if (!c) return null;
+    c.deletedAt = undefined;
+    if (!this.state.categories.some((cat) => cat.id === c.categoryId)) {
+      c.categoryId = BUILTIN_IDS.import;
+    }
+    c.updatedAt = Date.now();
+    this.save();
+    return c;
+  }
+
+  duplicateCard(id) { // 复制：标题「副本」，紧随原卡（3.2④）
+    const src = this.state.cards.find((x) => x.id === id && !x.deletedAt);
+    if (!src) return null;
+    let n = 1, title = "副本";
+    const siblings = this.state.cards.filter((c) => !c.deletedAt && c.categoryId === src.categoryId && /^副本( \d+)?$/.test(c.title));
+    n = siblings.length + 1;
+    title = n === 1 ? "副本" : "副本 " + n;
+    const copy = { ...src, id: genId("pp"), title, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined };
+    this.state.cards.push(copy);
+    // 仅当相邻 order 差 < 1 时才全量重排（规格 2.6），避免打乱用户拖拽后的顺序
+    if (needsReorder(this.state.cards, src.categoryId)) normalizeOrder(this.state.cards, src.categoryId);
+    this.save();
+    return copy;
+  }
+
+  favoriteCard(id) { // 爱心：复制为快捷区独立卡（3.2④）
+    const src = this.state.cards.find((x) => x.id === id && !x.deletedAt);
+    if (!src) return null;
+    const existing = this.state.cards.find((c) => !c.deletedAt && c.sourceCardId === id && c.categoryId === BUILTIN_IDS.quick);
+    if (existing) return existing;
+    const copy = this.addCard({
+      title: src.title, prompt: src.prompt, titleEn: src.titleEn, promptEn: src.promptEn,
+      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges], sourceCardId: id,
+    });
+    return copy;
+  }
+
+  unfavoriteCard(id) { // 只删快捷副本，不动原卡
+    const copy = this.state.cards.find((c) => !c.deletedAt && c.sourceCardId === id && c.categoryId === BUILTIN_IDS.quick);
+    if (!copy) return null;
+    copy.deletedAt = Date.now();
+    this.save();
+    return copy;
+  }
+
+  moveCard(id, categoryId) {
+    const c = this.state.cards.find((x) => x.id === id && !x.deletedAt);
+    if (!c) return null;
+    c.categoryId = categoryId;
+    c.order = nextOrder(this.state.cards, categoryId);
+    c.updatedAt = Date.now();
+    this.save();
+    return c;
+  }
+
+  reorderCards(orderedIds) {
+    const step = 100;
+    orderedIds.forEach((id, i) => {
+      const c = this.state.cards.find((x) => x.id === id);
+      if (c) c.order = (i + 1) * step;
+    });
+    this.save();
+  }
+
+  batchMove(ids, categoryId) {
+    for (const id of ids) this.moveCard(id, categoryId);
+  }
+
+  batchTag(ids, tags) {
+    for (const id of ids) {
+      const c = this.state.cards.find((x) => x.id === id && !x.deletedAt);
+      if (c) { c.tags = dedupe([...c.tags, ...tags]); c.updatedAt = Date.now(); }
+    }
+    this.save();
+  }
+
+  batchDelete(ids) {
+    for (const id of ids) this.removeCard(id);
+  }
+
+  // 分类（3.2③）
+  addCategory(name, nameEn) {
+    // 重名判定按 trim 后比较（规格 3.2③「不重名」），避免「学习理解」与「学习理解 」视觉重复
+    const trimmed = String(name ?? "").trim();
+    if (!trimmed) throw new Error("EMPTY_NAME");
+    if (this.state.categories.some((c) => (c.name || "").trim() === trimmed)) throw new Error("DUP_NAME");
+    // 用户新增分类插在「新导入」之前
+    const importCat = this.state.categories.find((c) => c.builtin === "import");
+    const order = importCat ? importCat.order - 1 : 100;
+    const cat = { id: genId("cat"), name: trimmed, nameEn, order }; // 存储也用 trim 后的名字
+    this.state.categories.push(cat);
+    this.state.categories.sort((a, b) => a.order - b.order);
+    this.save();
+    return cat;
+  }
+
+  renameCategory(id, name) {
+    const cat = this.state.categories.find((c) => c.id === id);
+    if (!cat) throw new Error("NOT_FOUND");
+    if (!name || !String(name).trim()) throw new Error("EMPTY_NAME");
+    cat.name = name;
+    this.save();
+    return cat;
+  }
+
+  removeCategory(id) { // 卡片软删进最近删除
+    const cat = this.state.categories.find((c) => c.id === id);
+    if (!cat || cat.builtin === "all" || cat.builtin === "import" || cat.builtin === "quick") {
+      throw new Error("NOT_DELETABLE");
+    }
+    const ids = this.state.cards.filter((c) => c.categoryId === id && !c.deletedAt).map((c) => c.id);
+    for (const cid of ids) this.removeCard(cid);
+    this.state.categories = this.state.categories.filter((c) => c.id !== id);
+    this.save();
+    return ids.length;
+  }
+
+  // 删除预置分类：其下所有预置卡记入 dismissedPresetIds，分类本身记入 dismissedPresetCats，
+  // 升级时均不复活（规格 3.8）。返回软删卡数。
+  removePresetCategory(id) {
+    const cat = this.state.categories.find((c) => c.id === id);
+    if (!cat || cat.builtin !== "primary") throw new Error("NOT_PRESET");
+    const cards = this.state.cards.filter((c) => c.categoryId === id && !c.deletedAt);
+    for (const c of cards) {
+      c.deletedAt = Date.now();
+      if (c.presetId) this.dismissPreset(c.presetId);
+    }
+    // 分类级 dismiss 记录
+    if (!this.state.dismissedPresetCats) this.state.dismissedPresetCats = [];
+    if (!this.state.dismissedPresetCats.includes(id)) this.state.dismissedPresetCats.push(id);
+    while (this.state.dismissedPresetCats.length > LIMITS.dismissedPresets) this.state.dismissedPresetCats.shift();
+    this.state.categories = this.state.categories.filter((c) => c.id !== id);
+    this.save();
+    return cards.length;
+  }
+
+  // 使用频次口径（2.7）：单击填入才 +1，5 秒内去重
+  recordUsage(id, now = Date.now()) {
+    const c = this.state.cards.find((x) => x.id === id);
+    if (!c) return;
+    if (c.lastUsedAt && now - c.lastUsedAt < 5000) return;
+    c.usageCount += 1;
+    c.lastUsedAt = now;
+    this.save();
+  }
+
+  // 快捷区排序（2.7）：usageCount desc → lastUsedAt desc → order asc
+  quickAccessCards() {
+    return this.state.cards.filter((c) => !c.deletedAt && c.categoryId === BUILTIN_IDS.quick)
+      .sort((a, b) => b.usageCount - a.usageCount || (b.lastUsedAt || 0) - (a.lastUsedAt || 0) || a.order - b.order);
+  }
+
+  // ---------- 导入（规格 2.8 / 3.7） ----------
+  // mode: "merge" 按 id/presetId 去重追加；"replace" 覆盖导入（需调用方二次确认）
+  // 返回 { added, skipped: [{title, reason}] }
+  importCards(incoming, categories, mode) {
+    const added: any[] = [];
+    const skipped: any[] = [];
+    if (mode === "replace") {
+      // 覆盖导入：清空现有卡片与用户分类，保留内置 Tab
+      this.state.cards = [];
+      this.state.categories = this.state.categories.filter((c) => c.builtin);
+    }
+    // 建立分类名 → id 映射，导入的分类按名字并入已有分类
+    const catByName = new Map(this.state.categories.map((c) => [c.name, c.id]));
+    for (const cat of categories || []) {
+      if (!cat || !cat.name) continue;
+      if (catByName.has(cat.name)) continue;
+      const c = this.addCategory(cat.name, cat.nameEn);
+      catByName.set(cat.name, c.id);
+    }
+    for (const inc of incoming || []) {
+      if (!inc || !inc.title) { skipped.push({ title: "(无标题)", reason: "缺少标题" }); continue; }
+      const dup = this.state.cards.find((c) =>
+        !c.deletedAt && ((inc.id && c.id === inc.id) || (inc.presetId && c.presetId === inc.presetId)));
+      if (dup) { skipped.push({ title: inc.title, reason: "已存在" }); continue; }
+      const categoryId = inc.categoryId && this.state.categories.some((c) => c.id === inc.categoryId)
+        ? inc.categoryId
+        : (catByName.get(inc.categoryName) || BUILTIN_IDS.import);
+      const card = {
+        id: genId("pp"), title: inc.title, titleEn: inc.titleEn,
+        prompt: inc.prompt || "", promptEn: inc.promptEn,
+        categoryId, tags: dedupe(inc.tags || []), badges: inc.badges || [],
+        order: nextOrder(this.state.cards, categoryId),
+        createdAt: inc.createdAt || Date.now(), updatedAt: Date.now(), usageCount: 0,
+        presetId: inc.presetId, sourceCardId: inc.sourceCardId,
+      };
+      this.state.cards.push(card);
+      added.push(card);
+    }
+    this.save();
+    return { added, skipped };
+  }
+
+  // ---------- 容量监控（规格 2.5） ----------
+  // 返回占用比例；> 80% 时调用方 Toast 预警
+  storageUsage() {
+    const used = estimateBytes(JSON.stringify(this.state));
+    return { used, ratio: used / STORAGE_QUOTA_BYTES };
+  }
+
+  needsCapacityWarning() {
+    return this.storageUsage().ratio > LIMITS.capacityWarnRatio;
+  }
+}
+
+function dedupe(arr) {
+  return [...new Set(arr.map((s) => String(s).trim()).filter(Boolean))];
+}

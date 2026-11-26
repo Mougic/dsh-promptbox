@@ -1,0 +1,105 @@
+// prefs.ts — 界面偏好与备份记录（规格 2.1/2.4/3.7）
+// 两个 localStorage 键的读写唯一入口；环境无关，StorageLike 注入便于单测。
+
+import { LIMITS } from "./store.ts";
+
+export const UI_KEY = "dsh.prompt-Box.ui.v1";
+export const BACKUP_KEY = "dsh.prompt-Box.backup.v1";
+
+// ---------- UI 偏好（2.1） ----------
+export function loadUI(storage) {
+  try {
+    const raw = storage.getItem(UI_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && typeof p === "object") return { ...defaultUI(), ...p };
+    }
+  } catch { /* 非法数据用默认 */ }
+  return defaultUI();
+}
+
+export function defaultUI() {
+  return {
+    activeCategoryId: "cat_quick", // 快捷区默认选中（规格 3.2③）
+    tagFilter: "",
+    locale: "auto", // "auto" | "zh" | "en"
+    searchHistory: [], // 上限 10（2.5）
+    lastCategoryId: "cat_quick",
+    draftConflictPolicy: "ask", // "ask" | "append" | "replace"
+    draftConflictUntil: 0, // 「不再询问」5 分钟复用的时间戳
+  };
+}
+
+export function saveUI(storage, ui) {
+  try {
+    storage.setItem(UI_KEY, JSON.stringify(ui));
+  } catch { /* 写失败不阻塞 UI */ }
+}
+
+// 搜索历史：去重置顶，上限 10（2.5）
+export function pushSearchHistory(ui, query) {
+  const q = String(query || "").trim();
+  if (!q) return ui;
+  const list = [q, ...ui.searchHistory.filter((x) => x !== q)].slice(0, LIMITS.searchHistory);
+  return { ...ui, searchHistory: list };
+}
+
+// 草稿冲突策略：5 分钟内复用「不再询问」（3.2④）
+export function setDraftConflictPolicy(ui, policy, now = Date.now()) {
+  const until = policy === "ask" ? 0 : now + 5 * 60 * 1000;
+  return { ...ui, draftConflictPolicy: policy, draftConflictUntil: until };
+}
+
+export function draftConflictActive(ui, now = Date.now()) {
+  return ui.draftConflictPolicy !== "ask" && now < (ui.draftConflictUntil || 0);
+}
+
+// ---------- 备份记录（2.1 / 3.7） ----------
+export function loadBackupRecord(storage) {
+  try {
+    const raw = storage.getItem(BACKUP_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && typeof p === "object") return { ...defaultBackupRecord(), ...p };
+    }
+  } catch { /* 非法数据用默认 */ }
+  return defaultBackupRecord();
+}
+
+export function defaultBackupRecord() {
+  return {
+    lastBackupAt: 0,
+    lastExportAt: 0,
+    lastMdExportAt: 0,
+    lastJsonExportAt: 0,
+    exports: [], // ≤ 12 条
+  };
+}
+
+export function recordExport(storage, rec, type, now = Date.now()) {
+  const next = {
+    ...rec,
+    lastBackupAt: now,
+    lastExportAt: now,
+    exports: [{ type, at: now }, ...rec.exports].slice(0, 12),
+  };
+  if (type === "md") next.lastMdExportAt = now;
+  if (type === "md" || type === "json") next.lastExportAt = now;
+  if (type === "json") next.lastJsonExportAt = now;
+  try { storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch {}
+  return next;
+}
+
+// 距上次导出天数；0 表示从未导出
+export function daysSinceBackup(rec, now = Date.now()) {
+  if (!rec.lastExportAt) return null;
+  return Math.floor((now - rec.lastExportAt) / 86400000);
+}
+
+// 是否需要备份提醒：>30 天（3.7）；提醒后降为每周一次
+export function needsBackupReminder(rec, now = Date.now()) {
+  const days = daysSinceBackup(rec, now);
+  if (days === null) return false; // 从未导出过不提醒（首次使用不打扰）
+  if (days <= 30) return false;
+  return true;
+}
