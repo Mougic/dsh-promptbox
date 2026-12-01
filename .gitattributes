@@ -1,0 +1,12 @@
+# Normalize text files to LF across platforms
+* text=auto eol=lf
+
+# Force LF on build artifacts and scripts
+lib/* eol=lf
+scripts/* eol=lf
+
+# Explicit binary files
+*.svg text
+*.png binary
+*.jpg binary
+*.ico binary
