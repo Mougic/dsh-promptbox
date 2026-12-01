@@ -60,6 +60,17 @@ export const PRESET_META = { totalCards: 35 };
 
 export const PRESET_IDS = new Set(PRESET_CARDS.map((c) => c.presetId));
 
+/**
+ * 预置卡内容指纹（djb2）：只覆盖会影响用户可见内容的字段。
+ * 用它替代「用户卡 vs 预置卡」的直接比较，才能区分「预置变了」与「用户改过」。
+ */
+export function presetSignature(preset: any): string {
+  const raw = [preset.title, preset.titleEn, preset.prompt, preset.promptEn, JSON.stringify(preset.badges || [])].join("\u0001");
+  let hash = 5381;
+  for (let i = 0; i < raw.length; i++) hash = ((hash << 5) + hash + raw.charCodeAt(i)) >>> 0;
+  return hash.toString(36);
+}
+
 // ---------- 预置合并与升级（3.8 升级策略） ----------
 // pluginVersion: 当前插件语义化版本主号；dismissedPresetIds 上限 LRU 清理。
 export function mergePresets(state, pluginVersion) {
@@ -85,19 +96,23 @@ export function mergePresets(state, pluginVersion) {
   for (const p of PRESET_CARDS) {
     const existing = (state.cards || []).find((c) => c.presetId === p.presetId && !c.deletedAt);
     if (existing) {
+      // 用内容指纹判断「预置本身有没有变」：
+      // 直接比较用户卡与预置卡的内容是错的 —— 用户改过标题/正文就永远"不一样"，
+      // 结果是每次启动都把所有改过的预置卡重标为「有更新」（旧实现的问题）。
+      const sig = presetSignature(p);
+      if (existing.presetHash === sig) continue;
       if (existing.userModified) {
-        // 已修改：不覆盖，仅标记有更新（UI 层据此展示「预置卡有更新，可查看对比」）
+        // 已修改：不覆盖；仅当预置内容确实变化时标记「有更新」，供 UI 展示对比
         existing.presetHasUpdate = true;
-      } else if (
-        p.title !== existing.title || p.prompt !== existing.prompt ||
-        JSON.stringify(p.badges || []) !== JSON.stringify(existing.badges || [])
-      ) {
+      } else {
         // 未修改：随版本同步 title/prompt/badges（规格 3.8）
         existing.title = p.title;
         existing.titleEn = p.titleEn;
         existing.prompt = p.prompt;
         existing.badges = [...(p.badges || [])];
         existing.presetVersion = pluginVersion;
+        existing.presetHash = sig;
+        delete existing.presetHasUpdate;
       }
       continue;
     }
@@ -108,6 +123,7 @@ export function mergePresets(state, pluginVersion) {
       id: "pp_" + p.presetId,
       presetId: p.presetId,
       presetVersion: pluginVersion,
+      presetHash: presetSignature(p),
       userModified: false,
       title: p.title,
       titleEn: p.titleEn,
@@ -136,9 +152,12 @@ export function cardsWithPresetUpdate(state) {
   return (state.cards || []).filter((c) => c.presetHasUpdate && !c.deletedAt);
 }
 
-/** 用户查看对比后清除「有更新」标记（UI 调用），下次升级若预置再变会重新标记 */
+/** 用户查看对比后清除「有更新」标记（UI 调用）；同时记下当前预置指纹，避免下次启动又亮起 */
 export function dismissPresetUpdate(state, cardId) {
   const c = (state.cards || []).find((x) => x.id === cardId);
-  if (c) delete c.presetHasUpdate;
-  return Boolean(c);
+  if (!c) return false;
+  delete c.presetHasUpdate;
+  const preset = c.presetId ? PRESET_CARDS.find((p) => p.presetId === c.presetId) : null;
+  if (preset) c.presetHash = presetSignature(preset);
+  return true;
 }

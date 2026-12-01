@@ -1,0 +1,12 @@
+# PromptBox 组合包补丁层（dsh-promptbox）
+#
+# 三处 id 必须完全一致，否则 DSH 找不到客户端工厂：
+#   1. package.json 的 name
+#   2. 本文件 insert 行的 id / name
+#   3. lib/client.js 里 window.__ModuleLoader__.load({ id }) 的 id
+#
+# 用户在自己的 profile 补丁里用同一个 id 覆盖本行即可改配置；
+# 从 profile 的 bundles 列表移除本包即等于卸载插件。
+- insert:
+    - id: dsh-promptbox
+      name: dsh-promptbox

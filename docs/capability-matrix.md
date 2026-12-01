@@ -1,25 +1,35 @@
-# M0 · 宿主能力矩阵（Spike 结论）
+# 宿主对接矩阵（2.0 版）
 
-> 状态：框架已实现，真实宿主验证待做。
-> 探测代码见 `src/hostAdapter.ts`（三级回退：官方 API → DOM 回退 → 不可用）。
+> 结论先行：**不使用任何未经证实的宿主 UI API**。界面挂载全部走「DOM 定位 + 多级候选 + 幂等标记」，
+> 模型调用只在 host 半体经 `ctx.llm` 发生。任何一级失败都只是降级，不会中断页面。
+> 探测代码集中在 `src/client/dom.ts` 与 `src/host/polish-route.ts`。
 
-| 能力 | 官方 API（一级） | DOM 回退（二级） | 不可用（三级） | 真实宿主验证状态 |
+| 能力 | 一级（首选） | 二级（回退） | 三级（不可用） | 代码位置 |
 |---|---|---|---|---|
-| `locale` | ctx.locale | documentElement.lang | 跟随 DSH 界面语言 | ⬜ 待真实宿主验证 |
-| `draftApi` | ctx.getDraft / insertDraft（保留原生 Ctrl+Z） | textarea.setRangeText + dispatchEvent | 入口置灰 | ⬜ 待真实宿主验证 |
-| `trailingSlot` | ctx.registerTrailingSlot | 「AI 控制电脑」按钮 nextSibling | 输入框卡片右上角浮层 | ⬜ 待真实宿主验证 |
-| `userSlot` | conversation.chat.node user 座位替换渲染器 | MutationObserver（仅聊天区容器、≥200ms 节流、messageId 幂等） | 另存为按钮不显示 | ⬜ 待真实宿主验证 |
+| 输入框定位 | 可见且最靠下的 `textarea` | 可见的 `contenteditable` / `.ProseMirror` | 无：提示「先打开一个对话」 | `findComposer` |
+| 写入输入框 | `setRangeText`（保留原生撤销） | `execCommand("insertText")`（contenteditable） | 直接赋值 + 派发 `input` | `insertIntoComposer` |
+| 入口锚点 | `[data-testid="ai-control-computer"]` | 文本匹配「AI 控制电脑 / Control computer」的按钮 | 输入框容器右上角浮层 | `App.ensureEntry` |
+| 另存为锚点 | 含「复制 / Copy」的按钮 + `[data-message-id]` 容器 | `[data-testid*="message"]` 容器 | 不注入（保持页面原样） | `App.injectSaveAs` |
+| 语言 | UI 偏好显式选择 | `documentElement.lang` | `navigator.language` → 默认 zh | `resolveLocale` |
+| AI 润色 | `ctx.llm.complete` | `ctx.llm.stream` / `ctx.llm.chat` | 本地规则整理（`polishLocally`） | `completeWithHost` |
 
-## M0 Spike 验证步骤（需在 DSH 环境执行）
+## 为什么不用 `ctx.slots.inject`
 
-1. 安装本插件，打开 DSH Web 窗口。
-2. 打开控制台查看 `window.__promptboxCaps`（仅开发模式）。
-3. 逐项确认四个能力位：官方 API 命中即 true；未命中走回退并打 `data-promptbox-anchor="sibling|float"` 标记。
-4. 草稿写入后按 Ctrl+Z，验证原生撤销是否保留。
-5. 把结果填回本表，M0 通过后 M1 验收才生效。
+槽位 API 的注册名与 props 形状随 DSH 版本变动，且一旦注册失败，插件会静默不显示。
+本插件只需要「一个按钮 + 一个浮层」，用 DOM 注入即可覆盖，代价是布局大改时需要调整选择器 ——
+这部分被限制在 `src/client/dom.ts` 一个文件里，并且所有注入点都带 `data-promptbox-*` 标记，重复注入会被跳过。
 
-## 已按「最小惊讶原则」预定的决策
+## 润色路由的安全边界
 
-- 回退插入统一打 `data-promptbox-anchor` 标记（slot / sibling / float 三值）。
-- 入口按钮默认胶囊形、SVG 旗帜内五角星、currentColor。
-- 面板 z-index 使用统一 token，面板打开时快捷条置底。
+`POST /promptbox/api/polish`（`src/host/polish-route.ts`）：
+
+- 只接受 `POST`，且 `socket.remoteAddress` 必须是 loopback（含 `::ffff:127.0.0.1`）；
+- `Host` 头与 `Origin`（若有）必须是 localhost / 127.0.0.1，挡 DNS rebinding 与跨站调用；
+- body ≤ 64KB，输入截断到 8000 字符；
+- 错误只返回固定 code（`FORBIDDEN` / `BODY_TOO_LARGE` / `LLM_UNAVAILABLE` …），不泄漏内部异常；
+- 响应 `Cache-Control: no-store`；
+- 注册返回 disposer，由 `ctx.effect` 持有，插件卸载即释放。
+
+## 仍需真机确认的点
+
+见 `docs/open-questions.md`。

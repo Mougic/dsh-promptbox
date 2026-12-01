@@ -13,6 +13,8 @@ export interface Card {
   id: string; // pp_xxx
   presetId?: string;
   presetVersion?: number;
+  /** 预置卡内容的指纹：与当前预置比对，判断「预置本身是否变过」 */
+  presetHash?: string;
   userModified?: boolean;
   /** 预置卡有更新但用户已修改，升级时不覆盖时的提示标记（规格 3.8） */
   presetHasUpdate?: boolean;

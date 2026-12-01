@@ -101,5 +101,17 @@
   "toast.polishDone": "已润色并填入",
   "toast.polishLocal": "AI 润色不可用，已做本地整理",
   "toast.polishFail": "润色失败，请重试或继续手写",
-  "aria.polish": "AI 润色提示词"
+  "aria.polish": "AI 润色提示词",
+  "entry.label": "提示词",
+  "panel.subtitle": "本地存储 · 不上传服务器",
+  "badge.preset": "预置",
+  "badge.update": "有更新",
+  "polish.running": "润色中…",
+  "toast.composerMissing": "未找到输入框，请先打开一个对话",
+  "toast.inserted": "已填入输入框",
+  "toast.insertFail": "填入失败，请手动复制",
+  "toast.exported": "已导出",
+  "toast.langChanged": "语言已切换",
+  "toast.anotherTabReload": "重新加载",
+  "draft.conflictBody": "用这张提示词替换输入框内容，还是追加到末尾？"
 }

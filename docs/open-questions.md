@@ -1,32 +1,33 @@
-# 待确认问题清单
+# 待确认问题清单（2.0）
 
-> 历史开发问题已全部修复（见 CHANGELOG）。当前仅剩以下待办。
+> 已解决：安装失败的清单结构、缺失的 client 半体、虚构的宿主 API、7 项数据层缺陷（见 CHANGELOG 2.0.0）。
+> 以下是必须在真实 DSH 环境里确认、离线无法验证的点。
 
-## 1. 预置卡正文文案（唯一阻塞项）
+## 1. 入口按钮的落点（影响观感，不影响功能）
 
-规格 3.8 要求「完整沿用用户提供的预置 JSON（35 张卡）」，但该 JSON 尚未提供。
-当前 35 张卡的 title / presetId / 分类严格按规格映射，**prompt 正文为结构校验用占位文案**。
-→ 提供原始 JSON 后替换 `src/core/presets.ts` 的 `PRESET_CARDS`（仅动这一个文件），
-`src/tests/presets.test.ts` 会自动校验 35 卡、无重复标题、presetId 映射齐全。
+`src/client/dom.ts` 按 `[data-testid="ai-control-computer"]` → 文本匹配的顺序找锚点。
+如果你的 DSH 版本里该按钮不存在或改了文案，会自动降级为输入框右上角浮层。
+→ 确认后把真实选择器补进 `findEntryAnchor`（只改这一个函数）。
 
-## 2. 真实 DSH 宿主验证（M0 收尾）
+## 2. 「另存为」按钮的注入位置
 
-能力矩阵（`docs/capability-matrix.md`）四项能力的真实宿主验证状态均为待验证。
-→ 在 DSH 环境运行后查看 `window.__promptboxCaps` 回填。
+目前要求消息操作行里存在「复制 / Copy」按钮且能向上找到 `[data-message-id]` 容器，否则不注入。
+→ 若你的版本消息容器没有 `data-message-id`，把实际属性名补进 `App.injectSaveAs`。
 
-## 3. DSH Client 插件接入方式
+## 3. `ctx.llm` 的调用形态
 
-`activate(ctx, dom)` 的签名按宿主上下文假设编写；`package.json` 的 `dsh.bundles.client`
-路径按 DSH 插件清单约定编写。确切 manifest 字段与挂载 API 需官方模板确认。
-→ 提供官方模板仓库地址后对齐 `src/client/index.ts`。
+`completeWithHost` 依次尝试 `complete → stream → chat`，参数先对象后字符串。
+→ 如果控制台里润色一直降级为「本地整理」，说明三者都不匹配：确认 `ctx.llm` 的真实方法与参数后，
+只改 `src/host/polish-route.ts` 里的 `completeWithHost` 一个函数。
 
-## 4. AI 润色的宿主通道名
+## 4. 预置卡正文文案
 
-`src/host/polish.ts` 按「askAI → complete → 宿主 fetch 网关」三级探测当前模型通道，
-均为约定名称。DSH 宿主实际的 AI 调用 API 名需在真实环境核实后调整（改动集中在
-`polishPrompt` 一个函数）。
+35 张卡的 title / presetId / 分类已固定，正文仍是结构校验用占位文案。
+→ 提供正式文案后替换 `src/core/presets.ts` 的 `PRESET_CARDS`。
+注意：内容指纹（`presetHash`）会在升级时自动把未修改的卡同步成新文案；
+用户改过的卡会显示「有更新」但不会被覆盖。
 
-## 已完成（供复核）
+## 5. 触屏与无障碍回归
 
-启动装配 `bootstrapState()`、迁移同名预置分类合并、预置注入写回、AI 润色
-（含本地降级）、i18n 103 key 双语对齐、类型检查入 CI——详见 CHANGELOG。
+面板已实现 Esc、焦点陷阱、`aria-*`、`prefers-reduced-motion`，但未做触屏手势与 axe-core 自动回归。
+→ 需要时补 e2e（当前不在 CI 范围内，CI 只跑 typecheck / test / build / verify / pack）。

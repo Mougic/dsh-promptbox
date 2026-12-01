@@ -3,15 +3,16 @@
     "target": "ES2022",
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022"],
     "strict": true,
     "noImplicitAny": false,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "types": [],
+    "resolveJsonModule": true,
+    "types": ["node"],
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "src/tests"]
+  "include": ["src/core/**/*.ts", "src/host/**/*.ts"],
+  "exclude": ["node_modules", "lib", "src/client", "src/tests"]
 }

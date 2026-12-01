@@ -72,6 +72,7 @@ export function defaultBackupRecord() {
     lastExportAt: 0,
     lastMdExportAt: 0,
     lastJsonExportAt: 0,
+    lastReminderAt: 0, // 上次提醒时间（提醒节奏判定用）
     exports: [], // ≤ 12 条
   };
 }
@@ -96,10 +97,18 @@ export function daysSinceBackup(rec, now = Date.now()) {
   return Math.floor((now - rec.lastExportAt) / 86400000);
 }
 
-// 是否需要备份提醒：>30 天（3.7）；提醒后降为每周一次
+// 是否需要备份提醒：超过 30 天未导出；提醒过一次后降为每周最多一次（3.7）
 export function needsBackupReminder(rec, now = Date.now()) {
   const days = daysSinceBackup(rec, now);
   if (days === null) return false; // 从未导出过不提醒（首次使用不打扰）
   if (days <= 30) return false;
-  return true;
+  const last = rec.lastReminderAt || 0;
+  return !last || now - last >= 7 * 86400000;
+}
+
+// 记录本次提醒时间，实现「提醒后降为每周一次」
+export function markBackupReminded(storage, rec, now = Date.now()) {
+  const next = { ...rec, lastReminderAt: now };
+  try { storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch {}
+  return next;
 }

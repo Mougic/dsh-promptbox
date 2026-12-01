@@ -1,0 +1,436 @@
+// app.ts — 客户端控制器：装配数据层、挂载入口、打开面板、导入导出、AI 润色
+// 生命周期：apply(ctx) 时 mount()，卸载时由 ctx.effect 调用 disposer 撤销全部监听与 DOM。
+import { bootstrapState, bootstrapUI, PLUGIN_VERSION } from "../core/bootstrap.ts";
+import type { Card, UIPrefs } from "../core/types.ts";
+import { KEYS, type Store } from "../core/store.ts";
+import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown } from "../core/transfer.ts";
+import { defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive } from "../core/prefs.ts";
+import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
+import { createI18n, type Locale, type Translate } from "./i18n.ts";
+import { resolveLocale } from "./logic.ts";
+import { CSS, STYLE_ID } from "./styles.ts";
+import {
+  ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findCopyButton, insertIntoComposer, readMessageText, type Composer,
+} from "./dom.ts";
+import { Panel, DELETED_VIEW, openEditorDialog, type PanelHost } from "./views.ts";
+import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
+
+const ENTRY_ID = "promptbox-entry";
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+
+interface Mount {
+  dispose(): void;
+}
+
+export class App {
+  private ctx: any;
+  private doc: Document;
+  private store: Store;
+  private ui: UIPrefs;
+  private locale: Locale;
+  private t: Translate;
+  private entry: HTMLButtonElement | null = null;
+  private panel: { overlay: ReturnType<typeof openOverlay>; view: Panel } | null = null;
+  private observer: MutationObserver | null = null;
+  private throttle: number | null = null;
+  private disposers: (() => void)[] = [];
+  private readonly storage: Storage;
+
+  constructor(ctx: any) {
+    this.ctx = ctx;
+    this.doc = document;
+    this.storage = localStorage;
+    this.store = bootstrapState(this.storage, { pluginVersion: PLUGIN_VERSION });
+    this.ui = bootstrapUI(this.storage);
+    this.locale = resolveLocale(this.ui.locale, this.doc.documentElement?.lang, navigator.language);
+    this.t = createI18n(this.locale);
+    this.store.watchExternalChanges(() => {
+      this.panel?.view.render();
+    });
+  }
+
+  mount(): Mount {
+    this.injectStyles();
+    this.ensureEntry();
+    this.startObserver();
+    this.afterBoot();
+    return { dispose: () => this.dispose() };
+  }
+
+  private dispose(): void {
+    this.observer?.disconnect();
+    this.observer = null;
+    if (this.throttle !== null) window.clearTimeout(this.throttle);
+    this.panel?.overlay.close();
+    this.panel = null;
+    this.entry?.remove();
+    this.entry = null;
+    for (const off of this.disposers.splice(0)) {
+      try {
+        off();
+      } catch {
+        /* 清理期错误不应影响宿主 */
+      }
+    }
+    this.doc.getElementById(STYLE_ID)?.remove();
+    this.doc.querySelectorAll(`[${SAVE_MARK}], .pbx-toasts`).forEach((n) => n.remove());
+  }
+
+  // ---------- 启动提示（存储满 / 迁移失败 / 备份提醒 / 容量预警） ----------
+  private afterBoot(): void {
+    if (this.store.storageFull) toast(this.t("toast.storageFull"));
+    else if (this.store.migrateFailed) toast(this.t("toast.migrateFail"));
+    if (this.store.needsCapacityWarning()) toast(this.t("toast.capacityWarn", { ratio: Math.round(this.store.storageUsage().ratio * 100) }));
+
+    const rec = loadBackupRecord(this.storage);
+    if (needsBackupReminder(rec)) {
+      const days = rec.lastExportAt ? Math.floor((Date.now() - rec.lastExportAt) / 86400000) : 0;
+      toast(this.t("toast.backupRemind", { days }), {
+        actionLabel: this.t("backup.exportMd"),
+        onAction: () => this.exportFlow("md"),
+      });
+      markBackupReminded(this.storage, rec);
+    }
+  }
+
+  // ---------- 样式 ----------
+  private injectStyles(): void {
+    if (this.doc.getElementById(STYLE_ID)) return;
+    const style = this.doc.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = CSS;
+    this.doc.head.append(style);
+  }
+
+  // ---------- 入口按钮 ----------
+  private ensureEntry(): void {
+    if (this.entry?.isConnected) return;
+    const composer = findComposer(this.doc);
+    if (!composer) return;
+
+    const button = el("button", {
+      class: "pbx-entry",
+      attrs: { id: ENTRY_ID, type: "button", title: this.t("entry.tooltip"), "aria-label": this.t("aria.entry") },
+      on: { click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); } },
+      dataset: { promptboxRoot: "" },
+    }, [icon("flag"), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
+    button.dataset.promptboxRoot = "";
+
+    const anchor = this.doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]')
+      || Array.from(this.doc.querySelectorAll<HTMLElement>("button")).find((b) =>
+        /AI\s*控制电脑|Control (your )?computer/i.test((b.textContent || "").trim()) && !b.closest("[data-promptbox-root]")) as HTMLElement | undefined;
+
+    if (anchor) {
+      anchor.insertAdjacentElement("afterend", button);
+      button.dataset.promptboxAnchor = "sibling";
+    } else {
+      const host = composer.el.parentElement;
+      if (!host) return;
+      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      host.append(button);
+      button.dataset.promptboxAnchor = "float";
+    }
+    this.entry = button;
+  }
+
+  private startObserver(): void {
+    this.observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "childList" && record.addedNodes.length) {
+          this.scheduleScan();
+          return;
+        }
+      }
+    });
+    this.observer.observe(this.doc.body, { childList: true, subtree: true });
+    this.scheduleScan();
+  }
+
+  private scheduleScan(): void {
+    if (this.throttle !== null) return;
+    this.throttle = window.setTimeout(() => {
+      this.throttle = null;
+      this.ensureEntry();
+      this.injectSaveAs();
+    }, 250);
+  }
+
+  // 在每条消息的操作行里追加「另存为提示词」；拿不到消息容器就跳过（不打扰无关按钮）
+  private injectSaveAs(): void {
+    const buttons = Array.from(this.doc.querySelectorAll<HTMLElement>("button")).filter((b) =>
+      !b.hasAttribute(SAVE_MARK) && !b.closest("[data-promptbox-root]"));
+    for (const copyBtn of buttons) {
+      const label = `${copyBtn.getAttribute("aria-label") || ""}${copyBtn.getAttribute("title") || ""}${copyBtn.textContent || ""}`;
+      if (!/复制|copy/i.test(label)) continue;
+      const holder = copyBtn.closest("[data-message-id]") || copyBtn.closest('[data-testid*="message"]');
+      if (!holder || holder.querySelector(`[${SAVE_MARK}]`)) continue;
+      const text = readMessageText(holder);
+      if (!text) continue;
+      const btn = el("button", {
+        class: "pbx-icon-btn",
+        attrs: { type: "button", title: this.t("saveAs.title"), "aria-label": this.t("aria.saveAs") },
+        dataset: { promptboxRoot: "", promptboxSave: "" },
+        on: {
+          click: (ev: MouseEvent) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this.openSaveAs(text);
+          },
+        },
+      }, [icon("flag")]);
+      copyBtn.insertAdjacentElement("afterend", btn);
+    }
+  }
+
+  // ---------- 面板 ----------
+  private panelHost(overlay: ReturnType<typeof openOverlay>, view: () => Panel | null): PanelHost {
+    return {
+      t: this.t,
+      store: this.store,
+      ui: this.ui,
+      locale: this.locale,
+      readonly: this.store.readOnly,
+      saveUI: () => saveUI(this.storage, this.ui),
+      onClose: () => overlay.close(),
+      onInsert: (card) => this.insertCard(card),
+      onExport: (kind) => this.exportFlow(kind),
+      onImport: () => this.importFlow(),
+      onReload: () => this.rebuild(),
+      onEdit: (card) => this.openEditor(card),
+      toast: (msg, opts) => this.notify(msg, opts),
+    };
+  }
+
+  private openPanel(): void {
+    if (this.panel) return;
+    if (this.ui.activeCategoryId === DELETED_VIEW) this.ui.activeCategoryId = "cat_all";
+    const overlay = openOverlay({
+      label: this.t("panel.title"),
+      onClose: () => { this.panel = null; },
+    });
+    const host = this.panelHost(overlay, () => this.panel?.view ?? null);
+    const view = new Panel(host);
+    this.panel = { overlay, view };
+    overlay.content(view.root);
+    setTimeout(() => view.focusSearch(), 0);
+  }
+
+  private rebuild(): void {
+    // 语言切换 / 多标签重载：重建整个挂载点
+    const wasOpen = Boolean(this.panel);
+    this.panel?.overlay.close();
+    this.panel = null;
+    this.ui = bootstrapUI(this.storage);
+    this.locale = resolveLocale(this.ui.locale, this.doc.documentElement?.lang, navigator.language);
+    this.t = createI18n(this.locale);
+    this.entry?.remove();
+    this.entry = null;
+    this.ensureEntry();
+    if (wasOpen) this.openPanel();
+  }
+
+  // ---------- 填入输入框 ----------
+  private async insertCard(card: Card): Promise<void> {
+    const composer = findComposer(this.doc);
+    if (!composer) {
+      this.notify(this.t("toast.composerMissing"));
+      return;
+    }
+    const mode = await this.decideInsertMode(composer);
+    if (!mode) return;
+    const ok = insertIntoComposer(composer, card.prompt || card.title, mode);
+    if (!ok.ok) {
+      this.notify(this.t("toast.insertFail"));
+      return;
+    }
+    this.store.recordUsage(card.id);
+    this.notify(this.t("toast.inserted"));
+    this.panel?.overlay.close();
+  }
+
+  private async decideInsertMode(composer: Composer): Promise<"replace" | "append" | null> {
+    if (composerIsEmpty(composer)) return "replace";
+    if (draftConflictActive(this.ui)) return this.ui.draftConflictPolicy === "append" ? "append" : "replace";
+    return this.askDraftConflict();
+  }
+
+  // 输入框已有内容：询问追加/替换（含「本次会话不再询问」，5 分钟内复用）
+  private askDraftConflict(): Promise<"replace" | "append" | null> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const remember = el("input", { attrs: { type: "checkbox" } });
+      const overlay = openOverlay({
+        label: this.t("draft.conflictTitle"),
+        onClose: () => {
+          if (!settled) resolve(null);
+        },
+      });
+      const finish = (value: "replace" | "append") => {
+        settled = true;
+        if (remember.checked) {
+          const next = setDraftConflictPolicy(this.ui, value);
+          this.ui.draftConflictPolicy = next.draftConflictPolicy;
+          this.ui.draftConflictUntil = next.draftConflictUntil;
+          saveUI(this.storage, this.ui);
+        }
+        resolve(value);
+        overlay.close();
+      };
+      const dialog = el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+        el("div", { class: "pbx-dialog-head", text: this.t("draft.conflictTitle") }),
+        el("div", { class: "pbx-dialog-body" }, [
+          el("p", { class: "pbx-sub", text: this.t("draft.conflictBody") }),
+          el("label", { class: "pbx-row" }, [remember, el("span", { text: this.t("draft.noMoreAsk") })]),
+        ]),
+        el("div", { class: "pbx-dialog-foot" }, [
+          el("button", { class: "pbx-btn", attrs: { type: "button" }, text: this.t("draft.cancel"), on: { click: () => overlay.close() } }),
+          el("button", { class: "pbx-btn", attrs: { type: "button" }, text: this.t("draft.append"), on: { click: () => finish("append") } }),
+          el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: this.t("draft.replace"), on: { click: () => finish("replace") } }),
+        ]),
+      ]);
+      overlay.content(dialog);
+    });
+  }
+
+  private openEditor(card: Card | null): void {
+    openEditorDialog(
+      {
+        t: this.t,
+        store: this.store,
+        locale: this.locale,
+        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
+        polish: (text) => this.polish(text),
+        toast: (msg, opts) => this.notify(msg, opts),
+        onSaved: (saved) => {
+          this.notify(this.t("toast.saved"));
+          this.panel?.view.render();
+          if (!card) this.ui.activeCategoryId = saved.categoryId;
+          saveUI(this.storage, this.ui);
+        },
+        onClosed: () => this.panel?.view.render(),
+      },
+      { card, titleKey: card ? "edit.title.edit" : "edit.title.add" },
+      () => this.panel?.view.render(),
+    );
+  }
+
+  private openSaveAs(text: string): void {
+    openEditorDialog(
+      {
+        t: this.t,
+        store: this.store,
+        locale: this.locale,
+        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
+        polish: (value) => this.polish(value),
+        toast: (msg, opts) => this.notify(msg, opts),
+        onSaved: () => this.notify(this.t("toast.saved")),
+        onClosed: () => this.panel?.view.render(),
+      },
+      { card: null, presetText: text, titleKey: "saveAs.title" },
+      () => this.panel?.view.render(),
+    );
+  }
+
+  // ---------- AI 润色：host 路由 → 本地整理 ----------
+  private async polish(text: string): Promise<{ text: string; via: string } | null> {
+    const input = text.slice(0, POLISH_MAX_INPUT);
+    try {
+      const res = await fetch(POLISH_PATH, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: input }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data.text === "string" && data.text.trim()) {
+          return { text: data.text, via: data.via || "host" };
+        }
+      }
+    } catch {
+      /* host 路由不可用（未注册/非 web profile）：走本地降级 */
+    }
+    return polishLocally(input);
+  }
+
+  // ---------- 导入导出 ----------
+  private exportFlow(kind: "md" | "json"): void {
+    const state = this.store.state;
+    const rec = loadBackupRecord(this.storage);
+    if (kind === "md") {
+      this.download(mdFilename(), exportMarkdown(state));
+    } else {
+      this.download(`promptbox-${new Date().toISOString().slice(0, 10)}.json`, exportJson(state, []));
+    }
+    recordExport(this.storage, rec, kind);
+    this.notify(this.t("toast.exported"));
+  }
+
+  private download(filename: string, content: string): void {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { attrs: { href: url, download: filename } });
+    this.doc.body.append(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 0);
+  }
+
+  private importFlow(): void {
+    const input = el("input", { attrs: { type: "file", accept: ".md,.markdown,.json,.txt" } });
+    input.style.display = "none";
+    this.doc.body.append(input);
+    const cleanup = () => input.remove();
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      cleanup();
+      if (!file) return;
+      if (file.size > MAX_FILE_BYTES) {
+        this.notify(this.t("toast.importFail"));
+        return;
+      }
+      const text = await file.text();
+      this.applyImport(text, file.name);
+    });
+    input.click();
+  }
+
+  private async applyImport(text: string, filename: string): Promise<void> {
+    const isJson = /\.json$/i.test(filename) || text.trim().startsWith("{");
+    let cards: any[] = [];
+    let categories: any[] = [];
+    if (isJson) {
+      const parsed = parseJson(text);
+      if (!parsed.ok) return this.notify(this.t("toast.importFail"));
+      cards = parsed.data!.cards || [];
+      categories = parsed.data!.categories || [];
+    } else {
+      const parsed = parseMarkdown(text);
+      cards = parsed.cards || [];
+    }
+    if (!cards.length) return this.notify(this.t("toast.importFail"));
+
+    const total = cards.length;
+    const replace = await confirmDialog(
+      this.t("import.title"),
+      this.t("import.replaceConfirm", { count: total }),
+      this.t("import.replace"),
+      this.t("import.merge"),
+    );
+    const result = this.store.importCards(cards, categories, replace ? "replace" : "merge");
+    this.notify(this.t("toast.importDone", { added: result.added.length, skipped: result.skipped.length }));
+    this.ui.activeCategoryId = "cat_import";
+    saveUI(this.storage, this.ui);
+    this.panel?.view.render();
+  }
+
+  private notify(message: string, opts?: ToastOptions): void {
+    toast(message, opts);
+  }
+}
+
+// 供 index.ts 使用的便捷入口
+export function createApp(ctx: any): App {
+  return new App(ctx);
+}

@@ -45,7 +45,8 @@ export function exportMarkdown(state, now = Date.now()) {
   const meta = { version: 1, exportedAt: new Date(now).toISOString(), locale: "zh" };
   const metaComment = "{/* promptbox:meta " + encodeMeta(meta) + " */}";
   const lines = ["# PromptBox Export", metaComment, ""];
-  for (const cat of state.categories.filter((c) => c.builtin !== "all" && c.builtin !== "quick").sort((a, b) => a.order - b.order)) {
+  // 只跳过虚拟 Tab「全部」；快捷区必须导出，否则收藏卡在导出→导入回环里丢失
+  for (const cat of state.categories.filter((c) => c.builtin !== "all").sort((a, b) => a.order - b.order)) {
     const cards = state.cards.filter((c) => c.categoryId === cat.id && !c.deletedAt).sort((a, b) => a.order - b.order);
     if (!cards.length) continue;
     lines.push("## 分类：" + cat.name);

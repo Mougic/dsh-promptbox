@@ -2,60 +2,84 @@
 
 本文件记录 PromptBox 的重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [2.0.0] - 2026-12-01
+
+**这是一次结构重写：从「只能跑单测的数据层」变成「可安装、可用的 DSH 组合包」。**
+
+### Fixed（安装失败与结构不合规）
+
+- **安装报错「这个包没有声明组合包，不能作为插件管理」**：清单字段写成了 `dsh.bundles`（复数、host 为 null、client 指向 .ts），
+  DSH 只认 `dsh.bundle.patch`。已改为官方结构，并新增 `cordis.patch.yml`。
+- `main` 指向 `src/core/store.ts`（TypeScript 源码，loader 无法解析）→ 改为 `lib/index.js` 产物，
+  并补充 `exports`（`"."` / `"./client"` / `"./cordis.patch.yml"` / `"./package.json"`）与 `files` 白名单。
+- 缺少 `exports["./client"]` 与 `dsh.client.platform` → 浏览器半体不会被加载；已补齐。
+- 客户端入口不是 `window.__ModuleLoader__.load({ id, factory })` 形态 → 由 `scripts/build.mjs` 统一包裹，
+  并校验模块 id 与包名一致。
+- 包名 / `dsh.id` / 存储键三套命名并存 → 统一为 `dsh-promptbox`；`src/tests/version.test` 等校验主版本一致。
+- git 安装需要构建授权（pnpm 10 默认拒绝执行 git 依赖的构建脚本）→ 改为提交预构建 `lib/`，安装零构建。
+- 仓库没有 `.github/workflows/ci.yml` 但 README 挂了 CI 徽章 → 补齐 CI（typecheck / test / build / lib 同步 / verify / pack）。
+- `engines.node` 与官方要求不一致 → 改为 `^22.19 || >=24`。
+
+### Added（真正的浏览器半体，此前完全缺失）
+
+- 入口按钮：跟随「AI 控制电脑」按钮注入；找不到时降级为输入框右上角浮层，并打 `data-promptbox-anchor` 标记。
+- 面板：分类侧栏、搜索、标签筛选、卡片列表、键盘上下/回车、Esc 关闭、焦点陷阱与 `aria-*`。
+- 卡片操作：单击填入、收藏/取消收藏、编辑、复制一份、移动到分类、软删 + 撤销、最近删除恢复/彻底删除。
+- 编辑弹窗：标题 / 分类 / 标签 / 正文，AI 润色按钮，标题必填校验。
+- 另存为：AI 回复操作行内追加按钮，一键把回复预填进编辑弹窗。
+- 导入导出：Markdown / JSON，合并或覆盖（覆盖需二次确认），导出走 Blob 下载。
+- 草稿冲突：输入框已有内容时询问「替换 / 追加」，支持「5 分钟内不再询问」。
+- 多标签并发：`storage` 事件检测外部修改后置只读，面板顶部出现「重新加载」。
+- host 半体：`/promptbox/api/polish` 本地路由，只接受 loopback POST、校验 Host/Origin、限制 64KB body、
+  错误只回固定 code、响应 `no-store`，注册返回 disposer 并交给 `ctx.effect`。
+- 模型通道：按 `ctx.llm.complete → stream → chat` 依次探测，全部不可用时回 501，前端降级为本地整理。
+- 构建与校验脚本：`scripts/build.mjs`（esbuild）、`scripts/verify-plugin.mjs`（结构合规自检）。
+- i18n 运行时：语言包在构建期内联，`zh`/`en` key 对齐由单测保证。
+
+### Fixed（数据层真实缺陷，含测试把错误行为写进断言的情况）
+
+- **预置「有更新」误报**：旧实现只要 `userModified` 就置 `presetHasUpdate=true`，
+  每次启动所有改过的预置卡都会亮起，`dismissPresetUpdate` 清掉后下次启动又回来。
+  改为按预置内容指纹（`presetHash`）判断「预置本身是否变过」，并在 dismiss 时同步指纹。
+- **导出丢快捷区**：Markdown 导出过滤了 `builtin === "quick"`，收藏副本永远不会被导出；
+  现只跳过虚拟 Tab「全部」。
+- **覆盖导入清空预置卡**：`importCards(replace)` 会把 35 张预置卡一并删掉且直到重启才回来；
+  改为保留预置卡，只覆盖用户卡与用户分类。
+- **预置分类可被 `removeCategory` 删除**：未写 `dismissedPresetCats`，升级后分类与卡片整体复活；
+  现在任何内置分类都拒绝删除，预置分类必须走 `removePresetCategory`。
+- **搜索对缺失 `tags` 的旧数据抛错**：`searchCards` 与 `buildTagIndex` 的容错口径统一为 `|| []`。
+- **`revision` 先自增后写盘**：写失败时内存与磁盘基准不一致，会让多标签冲突判定误判；
+  改为写盘成功后提交 revision。
+- **备份提醒与注释不符**：注释承诺「提醒后降为每周一次」，实现只有 30 天阈值；
+  新增 `lastReminderAt` + `markBackupReminded`。
+- `bootstrap.ts` 用 `import pkg from "../../package.json"` 取版本号（跨出 src 边界、浏览器不可用）→
+  改为 `src/core/version.ts` 常量，并由单测校验与 `package.json` 主版本一致。
+- 文档漂移：`capability-matrix.md` 指向不存在的 `src/hostAdapter.ts`、`docs/OPEN-QUESTIONS.md` 大小写错误。
+- CHANGELOG 三段重复的「Added（装配与润色）」合并。
+
+### Changed
+
+- 宿主能力探测不再猜测 `ctx.getDraft` / `ctx.registerTrailingSlot` / `ctx.askAI` 之类不存在的 API；
+  改为「DOM 定位 + 多级候选」，模型调用只在 host 半体经 `ctx.llm` 发生。
+- 全仓库 TypeScript 统一 `.ts` 后缀导入 + esbuild 产物；typecheck 拆成 host/核心 与 client 两套配置（避免 DOM/Node 类型互相污染）。
+- 单元测试重构为 `bootstrap` / `polish` / `client` / `regressions` 等按模块拆分，共 89 项。
+
+### Removed
+
+- `src/host/host-adapter.ts`、`src/host/polish.ts`（虚构的宿主 API 探测层），由 `src/client/dom.ts` 与 `src/host/polish-route.ts` 取代。
+- `src/tests/spike.test.ts`、`src/tests/bootstrap-polish.test.ts`（随旧实现删除，覆盖迁至新测试）。
+
+## [1.0.0]
 
 ### Added
+
 - 数据层：迁移（原子/幂等/可回滚）、CRUD 唯一入口、软删与最近删除恢复、order 规则、使用频次口径
 - 搜索：大小写不敏感、多关键词 AND、标签索引、派生结果
 - 导入导出：Markdown / JSON 回环、元数据注释编码与解析、宽松解析兜底、原型污染过滤
 - 预置数据：10 个分类 + 35 张预置卡，presetId 固定映射，预置升级策略（userModified 不覆盖、dismissed 不复活）
-- 宿主适配：locale / draftApi / trailingSlot / userSlot 四项能力的探测与三级回退
 - i18n：中英文案与 key 对齐测试
-- 测试：78 项单测，覆盖迁移、CRUD、回环、预置、i18n、偏好、性能基准
-
-### Fixed
-- `Store` 构造函数引用未定义的 `loadState`，启动即抛 `ReferenceError`
-- Markdown 导入回环丢失 `presetId` / `tags` / `badges` / `order` / 英文标题
-- 删除预置卡未记入 `dismissedPresetIds`，升级后被重新加回
-- 复制卡片无条件重排整个分类，打乱用户拖拽后的顺序
-- 元数据注释未转义 `*/`，可能破坏注释结构
-- 删除预置分类后，升级时该分类与其下预置卡被复活（新增 `dismissedPresetCats` 与 `removePresetCategory`）
-- Markdown 多行正文回环时尾部 `】` 错位（改为 `【】` 深度计数判定正文边界）
-- 悬空 `categoryId` 卡片仍出现在搜索与渲染中（新增 `repairDanglingCards` 校正）
-
-### Added（本轮新增）
-- `i18n/presets.en.json`：预置英文 + 术语表，附「预置翻译完整性」单测
-- `src/core/prefs.ts`：UI 偏好与备份记录读写（搜索历史 ≤10、草稿冲突 5 分钟复用、备份记录 ≤12 条、30 天提醒判定）
-- 多标签并发：`Store.watchExternalChanges` 监听 storage 事件，外部 revision 更新时置只读，确认后 `reload()`
-- 类型系统：`tsconfig.json`（strict，CI 含 `tsc --noEmit`）、types.ts 补齐 `dismissedPresetCats` / `presetHasUpdate`
-- i18n 全量补齐至 97 key（Toast、菜单、编辑弹窗、导入导出、备份、aria-label、错误）
-- `cardsWithPresetUpdate(state)`：查询「预置卡有更新」的卡，供 UI 展示对比提示
-- README 增加 CI / License / Node 徽章，仓库地址更新为 Mougic/dsh-promptbox
-
-### Added（装配与润色）
-- `src/core/bootstrap.ts`：`bootstrapState()` 一站式启动（加载 → 迁移 → 预置注入 → 写回），
-  修复 mergePresets 无调用点导致预置卡从未进入用户库的问题
-- 迁移时同名预置分类合并：旧「学习理解」复用 `cat_learn`，不再出现双 Tab
-- `src/host/polish.ts`：AI 提示词润色——三级通道探测当前 DSH 模型（askAI → complete → 宿主网关），
-  失败降级本地规则润色；`onPolishClick()` 覆盖填回输入框并保留原生撤销
-- i18n 新增润色文案 6 项（zh/en 各 103 key）
-- 文档：open-questions.md 重写为当前待办（4 项）
-
-### Added（装配与润色）
-- `src/core/bootstrap.ts`：`bootstrapState()` 一站式启动（加载 → 迁移 → 预置注入 → 条件写回）
-- 迁移时同名预置分类合并：旧「学习理解」复用 `cat_learn`，不再出现双 Tab
-- `src/host/polish.ts` + `onPolishClick()`：AI 提示词润色，覆盖填入保留原生撤销
-- i18n 103 key 双语对齐；`src/tests/spike.test.ts` 三级降级路径验证
-
-### Fixed（本轮，正确性问题 7 项 + 定调 1 项）
-- **迁移失败覆盖用户原始数据**：失败时主键保持原样、原始内容保全到 v0.backup、本次会话抑制持久化（`persistSuppressed`）
-- **存储满启动崩溃**：捕获写盘失败，降级只读并标记 `storageFull`，插件仍可用（规格 2.4）
-- **每次启动无条件写盘**：预置无实质变化时不写盘，revision 不再空转
-- **`presetHasUpdate` 永不复位**：新增 `dismissPresetUpdate(state, cardId)`，用户查看对比后清除
-- **润色覆盖丢失原文**：改用 `setRangeText` 全文替换，Ctrl+Z 可还原（规格 1.2）
-- **润色并发竞态**：请求序号保护，只接受最后一次请求结果
-- **版本号双写脱节**：`PLUGIN_VERSION` 改为从 package.json version 派生主版本号
-- **AI 失效改原文（定调）**：AI 不可用/失效时不改用户原文，返回 unavailable 供 UI 置灰按钮
-- 分类重名判定未 trim：「学习理解」与「学习理解 」可并存
-- `addCard` 未校验标题必填，可创建纯空格标题卡片（规格 3.3）
-- 预置升级未同步 badges；`cardsWithPresetUpdate` 读取接口缺失
+- 启动装配 `bootstrapState()`：加载 → 迁移 → 预置注入 → 条件写回；迁移失败保全原始数据、写盘失败降级只读
+- 迁移时同名预置分类合并，避免迁移后出现两个同名 Tab
+- `prefs.ts`：UI 偏好与备份记录（搜索历史 ≤10、草稿冲突 5 分钟复用、备份记录 ≤12 条）
+- 多标签并发：`watchExternalChanges` + `reload()`
+- 性能基准与 78 项单测

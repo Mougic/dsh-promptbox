@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci || npm install --no-audit --no-fund
+      - name: Typecheck（host/核心 与 client 双配置）
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: lib/ 与源码同步
+        run: git diff --exit-code -- lib
+      - name: Plugin structure
+        run: npm run verify
+      - name: npm pack
+        run: npm pack --dry-run

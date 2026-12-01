@@ -101,5 +101,17 @@
   "toast.polishDone": "Polished and filled in",
   "toast.polishLocal": "AI polish unavailable; applied local cleanup",
   "toast.polishFail": "Polish failed. Retry or keep writing manually.",
-  "aria.polish": "Polish prompt with AI"
+  "aria.polish": "Polish prompt with AI",
+  "entry.label": "Prompts",
+  "panel.subtitle": "Stored locally · never uploaded",
+  "badge.preset": "Preset",
+  "badge.update": "Update",
+  "polish.running": "Polishing…",
+  "toast.composerMissing": "No composer found — open a conversation first",
+  "toast.inserted": "Inserted into the composer",
+  "toast.insertFail": "Could not insert; copy it manually",
+  "toast.exported": "Exported",
+  "toast.langChanged": "Language switched",
+  "toast.anotherTabReload": "Reload",
+  "draft.conflictBody": "Replace the draft with this prompt, or append it at the end?"
 }

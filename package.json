@@ -1,21 +1,76 @@
 {
   "name": "dsh-promptbox",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "PromptBox（提示词盒子）— DeepSeek Harness (DSH) Web 客户端插件：提示词库、快捷收藏、导入导出",
-  "keywords": ["dsh", "deepseek-harness", "plugin", "prompt", "promptbox", "提示词"],
-  "license": "MIT",
   "type": "module",
-  "main": "src/core/store.ts",
-  "repository": { "type": "git", "url": "git+https://github.com/Mougic/dsh-promptbox.git" },
-  "engines": { "node": ">=22" },
+  "main": "lib/index.js",
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./client": {
+      "default": "./lib/client.js"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "dsh",
+    "plugin",
+    "prompt",
+    "promptbox",
+    "提示词"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mougic/dsh-promptbox.git"
+  },
+  "homepage": "https://github.com/Mougic/dsh-promptbox#readme",
+  "bugs": {
+    "url": "https://github.com/Mougic/dsh-promptbox/issues"
+  },
+  "engines": {
+    "node": "^22.19 || >=24",
+    "dsh": ">=0.1.0-rc.6"
+  },
   "dsh": {
-    "id": "prompt-box",
-    "name": "PromptBox",
-    "nameZh": "提示词盒子",
-    "bundles": { "host": null, "client": "./src/client/index.ts" }
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [],
+      "external": [],
+      "immediately": false
+    },
+    "plugin": {
+      "displayName": "PromptBox",
+      "summary": {
+        "en": "Prompt library beside the composer: browse, search, favorite, insert in one click, save any reply as a prompt, import/export Markdown or JSON.",
+        "zh-CN": "对话输入框旁的提示词库：分类浏览、搜索、收藏、单击填入，任意回复可另存为提示词，支持 Markdown / JSON 导入导出。"
+      }
+    }
   },
   "scripts": {
-    "test": "node --experimental-strip-types --test src/tests/*.test.ts",
-    "bench": "node --experimental-strip-types --test src/tests/benchmark.test.ts"
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.client.json --noEmit",
+    "test": "node --experimental-strip-types --test \"src/tests/*.test.ts\"",
+    "bench": "node --experimental-strip-types --test src/tests/benchmark.test.ts",
+    "verify": "node scripts/verify-plugin.mjs",
+    "pack": "npm pack --dry-run"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
   }
 }

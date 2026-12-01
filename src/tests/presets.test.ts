@@ -1,7 +1,7 @@
 // presets.test.ts — 预置数据完整性（3.8）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { PRESET_TABS, PRESET_CARDS, PRESET_IDS, mergePresets, cardsWithPresetUpdate } from "../core/presets.ts";
+import { PRESET_TABS, PRESET_CARDS, PRESET_IDS, mergePresets, cardsWithPresetUpdate, dismissPresetUpdate } from "../core/presets.ts";
 
 const REQUIRED_IDS = [
   "learn-summary","learn-translate","learn-framework","learn-plan",
@@ -67,19 +67,43 @@ test("删除预置分类后升级：分类与其下预置卡均不复活", () =>
   assert.ok(r2.state.categories.some(c=>c.id==="cat_write"));
 });
 
-test("mergePresets：badges 随版本更新 + cardsWithPresetUpdate 查询", () => {
-  const state = { version:1, revision:0, categories:[], cards:[], dismissedPresetIds:[], dismissedPresetCats:[] };
-  const r1 = mergePresets(state, 1);
-  const card = r1.state.cards.find(c=>c.presetId==="learn-summary");
-  // 用户未修改：badges 变化跟随
-  r1.state.cards.find(c=>c.presetId==="learn-summary").badges = [];
-  const r2 = mergePresets(r1.state, 2);
-  assert.deepEqual(r2.state.cards.find(c=>c.presetId==="learn-summary").badges, ["通用"]);
-  // 用户修改过：打 presetHasUpdate 标记
-  r2.state.cards.find(c=>c.presetId==="learn-summary").userModified = true;
-  const r3 = mergePresets(r2.state, 3);
-  assert.equal(r3.state.cards.find(c=>c.presetId==="learn-summary").presetHasUpdate, true);
-  const updated = cardsWithPresetUpdate(r3.state);
-  assert.equal(updated.length, 1);
-  assert.equal(updated[0].presetId, "learn-summary");
+test("mergePresets：以内容指纹判定预置是否变化（不误报、不覆盖用户改动）", () => {
+  const preset = PRESET_CARDS.find((p) => p.presetId === "learn-summary");
+  const originalPrompt = preset.prompt;
+  try {
+    const state = { version:1, revision:0, categories:[], cards:[], dismissedPresetIds:[], dismissedPresetCats:[] };
+    const r1 = mergePresets(state, 1);
+    const card = r1.state.cards.find(c=>c.presetId==="learn-summary");
+    assert.ok(card.presetHash, "新建预置卡带内容指纹");
+
+    // 未修改 + 预置内容变化 → 跟随同步，不留「有更新」
+    preset.prompt = originalPrompt + "（v2）";
+    const r2 = mergePresets(r1.state, 2);
+    const synced = r2.state.cards.find(c=>c.presetId==="learn-summary");
+    assert.ok(synced.prompt.endsWith("（v2）"));
+    assert.equal(synced.presetHasUpdate, undefined);
+    assert.equal(cardsWithPresetUpdate(r2.state).length, 0);
+
+    // 用户修改过 + 预置没再变 → 不得提示（旧实现每次启动都会亮起）
+    synced.userModified = true;
+    synced.title = "我的摘要";
+    const r3 = mergePresets(r2.state, 3);
+    assert.equal(r3.state.cards.find(c=>c.presetId==="learn-summary").presetHasUpdate, undefined, "预置没变不提示");
+
+    // 用户修改过 + 预置真的变了 → 提示但不覆盖
+    preset.prompt = originalPrompt + "（v3）";
+    const r4 = mergePresets(r3.state, 4);
+    const flagged = r4.state.cards.find(c=>c.presetId==="learn-summary");
+    assert.equal(flagged.presetHasUpdate, true, "预置变了才提示");
+    assert.equal(flagged.title, "我的摘要", "不覆盖用户改动");
+    assert.equal(flagged.prompt.endsWith("（v2）"), true, "正文也不被覆盖");
+    assert.equal(cardsWithPresetUpdate(r4.state).length, 1);
+
+    // 用户查看后 dismiss → 下次启动不再提示
+    dismissPresetUpdate(r4.state, flagged.id);
+    const r5 = mergePresets(r4.state, 5);
+    assert.equal(cardsWithPresetUpdate(r5.state).length, 0);
+  } finally {
+    preset.prompt = originalPrompt;
+  }
 });

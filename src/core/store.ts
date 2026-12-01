@@ -128,14 +128,15 @@ export function searchCards(cards, query, tag, tagIndex) {
   let pool = cards.filter((c) => !c.deletedAt);
   if (tag) {
     const ids = tagIndex && tagIndex.get(tag);
-    pool = pool.filter((c) => (ids ? ids.has(c.id) : c.tags.includes(tag)));
+    // tags 可能缺失（旧数据/外部导入），与 buildTagIndex 的容错口径保持一致
+    pool = pool.filter((c) => (ids ? ids.has(c.id) : (c.tags || []).includes(tag)));
   }
   if (!kw.length) { return pool; }
   return pool.filter((c) =>
     kw.every((k) =>
       c.title.toLowerCase().includes(k) ||
       c.prompt.toLowerCase().includes(k) ||
-      c.tags.some((t) => t.toLowerCase().includes(k)),
+      (c.tags || []).some((t) => t.toLowerCase().includes(k)),
     ),
   );
 }
@@ -197,12 +198,15 @@ export class Store {
   save() {
     if (this.persistSuppressed) return; // 迁移失败保护：不覆盖原始数据
     this._assertWritable();
-    this.state.revision += 1;
+    // revision 只在写盘成功后提交：写失败时内存与磁盘必须保持一致，
+    // 否则多标签冲突检测会以错误的基准比较。
+    const next = this.state.revision + 1;
     try {
-      this.storage.setItem(KEYS.state, JSON.stringify(this.state));
+      this.storage.setItem(KEYS.state, JSON.stringify({ ...this.state, revision: next }));
     } catch {
       throw new Error("STORAGE_FULL"); // 调用方 Toast「本地存储已满…」
     }
+    this.state.revision = next;
     for (const fn of this.listeners) fn(this.state);
   }
 
@@ -210,8 +214,10 @@ export class Store {
   // 监听 storage 事件：外部 revision 更新时回调；用户确认后调 reload()，未确认前本实例只读。
   // 仅浏览器环境有效（Node 无 storage 事件）；返回取消监听函数。
   watchExternalChanges(onConflict) {
-    if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
-      return () => {}; // 非浏览器环境为空操作
+    // 非浏览器环境（Node 测试/宿主构建）没有 window，直接返回空操作
+    const win: any = (globalThis as any).window;
+    if (!win || typeof win.addEventListener !== "function") {
+      return () => {};
     }
     this._conflictHandler = (e: any) => {
       if (e.key !== KEYS.state || !e.newValue) return;
@@ -223,8 +229,8 @@ export class Store {
         }
       } catch { /* 外部数据非法，忽略 */ }
     };
-    window.addEventListener("storage", this._conflictHandler);
-    return () => window.removeEventListener("storage", this._conflictHandler);
+    win.addEventListener("storage", this._conflictHandler);
+    return () => win.removeEventListener("storage", this._conflictHandler);
   }
 
   // 用户确认「另一标签页已修改，是否重新加载？」后调用
@@ -263,7 +269,7 @@ export class Store {
   }
 
   // 卡片
-  addCard(data) {
+  addCard(data: any): Card {
     // 标题必填（规格 3.3：空不允许保存），与 updateCard 口径一致
     if (!data || !String(data.title ?? "").trim()) throw new Error("TITLE_REQUIRED");
     const now = Date.now();
@@ -433,7 +439,7 @@ export class Store {
   }
 
   // 分类（3.2③）
-  addCategory(name, nameEn) {
+  addCategory(name: string, nameEn?: string) {
     // 重名判定按 trim 后比较（规格 3.2③「不重名」），避免「学习理解」与「学习理解 」视觉重复
     const trimmed = String(name ?? "").trim();
     if (!trimmed) throw new Error("EMPTY_NAME");
@@ -459,7 +465,9 @@ export class Store {
 
   removeCategory(id) { // 卡片软删进最近删除
     const cat = this.state.categories.find((c) => c.id === id);
-    if (!cat || cat.builtin === "all" || cat.builtin === "import" || cat.builtin === "quick") {
+    // 任何内置分类都不可删：预置分类必须走 removePresetCategory 以记录 dismissedPresetCats，
+    // 否则升级时分类与其下预置卡会被重新注入（复活）。
+    if (!cat || cat.builtin) {
       throw new Error("NOT_DELETABLE");
     }
     const ids = this.state.cards.filter((c) => c.categoryId === id && !c.deletedAt).map((c) => c.id);
@@ -511,8 +519,9 @@ export class Store {
     const added: any[] = [];
     const skipped: any[] = [];
     if (mode === "replace") {
-      // 覆盖导入：清空现有卡片与用户分类，保留内置 Tab
-      this.state.cards = [];
+      // 覆盖导入：清空用户卡片，保留内置 Tab 与预置卡。
+      // 预置卡是插件的基线数据，清掉它们会让库在下次重启前变成空壳。
+      this.state.cards = this.state.cards.filter((c) => c.presetId && !c.deletedAt);
       this.state.categories = this.state.categories.filter((c) => c.builtin);
     }
     // 建立分类名 → id 映射，导入的分类按名字并入已有分类
@@ -558,6 +567,6 @@ export class Store {
   }
 }
 
-function dedupe(arr) {
+function dedupe(arr: any[]): string[] {
   return [...new Set(arr.map((s) => String(s).trim()).filter(Boolean))];
 }

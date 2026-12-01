@@ -3,17 +3,20 @@
 //   迁移失败保留旧键，绝不覆盖用户原始数据；
 //   写盘失败（存储满）不阻断启动，降级只读；
 //   数据无实质变化时不写盘，revision 不空转。
-import { KEYS, Store, migrate, emptyState } from "./store.ts";
+import { KEYS, Store, migrate, emptyState, type StorageLike } from "./store.ts";
 import { mergePresets } from "./presets.ts";
 import { loadUI } from "./prefs.ts";
+import { PLUGIN_VERSION } from "./version.ts";
 
-/**
- * 插件版本（预置升级判定用）。单一事实来源：
- * 从 package.json 的 version 派生主版本号，避免双写脱节。
- * 打包环境无 package.json 时回退 FALLBACK_VERSION。
- */
-import pkg from "../../package.json" with { type: "json" };
-export const PLUGIN_VERSION = parseInt(String(pkg.version).split(".")[0], 10) || 1;
+export { PLUGIN_VERSION };
+
+export interface BootstrapResult extends Store {
+  migrated: boolean;
+  migrateFailed: boolean;
+  storageFull: boolean;
+  presetInjected: boolean;
+  persistSuppressed: boolean;
+}
 
 /**
  * 一站式启动：返回就绪的 Store 实例。
@@ -23,7 +26,7 @@ export const PLUGIN_VERSION = parseInt(String(pkg.version).split(".")[0], 10) ||
  *   storageFull    写盘失败，store 处于只读态
  *   presetInjected 本次有预置变化（首装或升级）才写盘
  */
-export function bootstrapState(storage, opts: any = {}) {
+export function bootstrapState(storage: StorageLike, opts: { pluginVersion?: number } = {}): BootstrapResult {
   const raw = storage.getItem(KEYS.state);
   let state = Store.load(storage);
   let migrateFailed = false;
@@ -34,7 +37,11 @@ export function bootstrapState(storage, opts: any = {}) {
     // 主键存在但无法解析为新结构：可能是旧结构或损坏数据
     if (raw) {
       // 先把原始内容保全到备份键（无论后续迁移成败，原始数据不丢）
-      try { if (!storage.getItem(KEYS.v0Backup)) storage.setItem(KEYS.v0Backup, raw); } catch { /* 备份失败不阻断 */ }
+      try {
+        if (!storage.getItem(KEYS.v0Backup)) storage.setItem(KEYS.v0Backup, raw);
+      } catch {
+        /* 备份失败不阻断 */
+      }
       const m = migrate(raw, storage);
       if (m) {
         state = m;
@@ -54,7 +61,7 @@ export function bootstrapState(storage, opts: any = {}) {
   state = result.state;
   presetInjected = JSON.stringify(state) !== before; // 预置有实质变化才需要写盘
 
-  const store = new Store(storage, state);
+  const store = new Store(storage, state) as BootstrapResult;
   store.migrateFailed = migrateFailed;
   store.migrated = migrated;
   store.presetInjected = presetInjected;
@@ -79,6 +86,6 @@ export function bootstrapState(storage, opts: any = {}) {
 }
 
 // UI 偏好随启动加载（供面板读当前分类、语言等）
-export function bootstrapUI(storage) {
+export function bootstrapUI(storage: StorageLike) {
   return loadUI(storage);
 }

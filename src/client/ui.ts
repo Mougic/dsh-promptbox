@@ -1,0 +1,251 @@
+// ui.ts — 无框架的 DOM 小工具：元素构造、图标、浮层（含焦点陷阱）、菜单、Toast
+// 约定：用户内容一律走 textContent / textNode，只有内置静态 SVG 图标使用 innerHTML。
+
+export const ROOT_MARK = "data-promptbox-root";
+
+export interface ElProps {
+  class?: string;
+  text?: string;
+  title?: string;
+  attrs?: Record<string, string | number | boolean | null | undefined>;
+  dataset?: Record<string, string>;
+  on?: Partial<Record<keyof HTMLElementEventMap, (ev: any) => void>>;
+}
+
+export function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: ElProps = {},
+  children: (Node | string | null | undefined)[] = [],
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (props.class) node.className = props.class;
+  if (props.text !== undefined) node.textContent = props.text;
+  if (props.title) node.title = props.title;
+  if (props.attrs) {
+    for (const [k, v] of Object.entries(props.attrs)) {
+      if (v === undefined || v === null || v === false) continue;
+      node.setAttribute(k, v === true ? "" : String(v));
+    }
+  }
+  if (props.dataset) for (const [k, v] of Object.entries(props.dataset)) node.dataset[k] = v;
+  if (props.on) for (const [k, fn] of Object.entries(props.on)) node.addEventListener(k, fn as EventListener);
+  for (const child of children) {
+    if (child === null || child === undefined) continue;
+    node.append(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+const ICONS = {
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8L3.6 9.7l5.8-.8z"/></svg>',
+  starFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8L3.6 9.7l5.8-.8z"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M6 21V4h11l-2.2 4.2L17 12H6"/></svg>',
+  more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4 4"/></svg>',
+  download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10m0 0l-3.4-3.4M12 14l3.4-3.4M5 18h14"/></svg>',
+  upload: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V6m0 0L8.6 9.4M12 6l3.4 3.4M5 18h14"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.8 12.2h9.4L17.5 7"/></svg>',
+  sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.5l1.8 4.7 4.7 1.8-4.7 1.8L12 16.5l-1.8-4.7L5.5 10l4.7-1.8z"/><path d="M18.5 15.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.8"/></svg>',
+} as const;
+
+export type IconName = keyof typeof ICONS;
+
+export function icon(name: IconName): HTMLElement {
+  const span = document.createElement("span");
+  span.setAttribute("aria-hidden", "true");
+  span.style.display = "inline-flex";
+  span.innerHTML = ICONS[name]; // 静态常量，不含用户内容
+  return span;
+}
+
+export function iconButton(name: IconName, label: string, onClick: (ev: MouseEvent) => void): HTMLButtonElement {
+  const btn = el("button", {
+    class: "pbx-icon-btn",
+    attrs: { type: "button", "aria-label": label, title: label },
+    on: { click: onClick },
+  }, [icon(name)]);
+  return btn;
+}
+
+// ---------- 浮层（面板 / 弹窗共用）：Esc 关闭、焦点陷阱、点击遮罩关闭、还原焦点 ----------
+export interface OverlayOptions {
+  label: string;
+  onClose: () => void;
+  closeOnBackdrop?: boolean;
+  trapFocus?: boolean;
+}
+
+export interface Overlay {
+  root: HTMLElement;
+  content: (node: HTMLElement) => void;
+  close: () => void;
+}
+
+export function openOverlay(opts: OverlayOptions): Overlay {
+  const previouslyFocused = document.activeElement as HTMLElement | null;
+  const overlay = el("div", {
+    class: "pbx-overlay",
+    attrs: { [ROOT_MARK]: "", role: "presentation" },
+  });
+  const host = el("div", { attrs: { role: "dialog", "aria-modal": "true", "aria-label": opts.label } });
+  overlay.append(host);
+
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener("keydown", onKeydown, true);
+    overlay.remove();
+    try {
+      previouslyFocused?.focus?.();
+    } catch {
+      /* 焦点目标可能已销毁 */
+    }
+    opts.onClose();
+  };
+
+  const focusables = () =>
+    Array.from(host.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])',
+    )).filter((n) => n.offsetParent !== null || n === document.activeElement);
+
+  const onKeydown = (ev: KeyboardEvent) => {
+    // 只处理最上层浮层：嵌套弹窗（确认框、编辑框）里的 Esc 不该把下面的面板一起关掉
+    const overlays = document.querySelectorAll(".pbx-overlay");
+    if (overlays[overlays.length - 1] !== overlay) return;
+    if (ev.key === "Escape") {
+      ev.stopPropagation();
+      ev.preventDefault();
+      close();
+      return;
+    }
+    if (ev.key !== "Tab" || opts.trapFocus === false) return;
+    const list = focusables();
+    if (!list.length) return;
+    const first = list[0];
+    const last = list[list.length - 1];
+    const active = document.activeElement as HTMLElement;
+    if (!ev.shiftKey && active === last) {
+      ev.preventDefault();
+      first.focus();
+    } else if (ev.shiftKey && active === first) {
+      ev.preventDefault();
+      last.focus();
+    }
+  };
+
+  overlay.addEventListener("mousedown", (ev) => {
+    if (ev.target !== overlay || opts.closeOnBackdrop === false) return;
+    const overlays = document.querySelectorAll(".pbx-overlay");
+    if (overlays[overlays.length - 1] !== overlay) return;
+    close();
+  });
+  document.addEventListener("keydown", onKeydown, true);
+  document.body.append(overlay);
+
+  return {
+    root: overlay,
+    content: (node) => {
+      host.append(node);
+      setTimeout(() => {
+        const list = focusables();
+        (list[0] || host).focus?.();
+      }, 0);
+    },
+    close,
+  };
+}
+
+// ---------- 右键式菜单 ----------
+export interface MenuItem {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  separator?: boolean;
+}
+
+export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
+  document.querySelectorAll(".pbx-menu").forEach((n) => n.remove());
+  const menu = el("div", { class: "pbx-menu", attrs: { [ROOT_MARK]: "", role: "menu" } });
+  for (const item of items) {
+    if (item.separator) {
+      menu.append(el("div", { class: "pbx-menu-sep" }));
+      continue;
+    }
+    menu.append(el("button", {
+      class: "pbx-menu-item",
+      text: item.label,
+      attrs: { type: "button", role: "menuitem" },
+      on: { click: () => { cleanup(); item.onSelect(); } },
+    }));
+  }
+  const rect = anchor.getBoundingClientRect();
+  menu.style.left = `${Math.min(rect.left, window.innerWidth - 180)}px`;
+  menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 12)}px`;
+  document.body.append(menu);
+
+  const onDocClick = (ev: MouseEvent) => {
+    if (!menu.contains(ev.target as Node)) cleanup();
+  };
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") cleanup();
+  };
+  function cleanup() {
+    document.removeEventListener("mousedown", onDocClick, true);
+    document.removeEventListener("keydown", onKey, true);
+    menu.remove();
+  }
+  setTimeout(() => {
+    document.addEventListener("mousedown", onDocClick, true);
+    document.addEventListener("keydown", onKey, true);
+    menu.querySelector<HTMLElement>(".pbx-menu-item")?.focus();
+  }, 0);
+  return cleanup;
+}
+
+// ---------- Toast ----------
+let toastHost: HTMLElement | null = null;
+
+export interface ToastOptions {
+  actionLabel?: string;
+  onAction?: () => void;
+  duration?: number;
+}
+
+export function toast(message: string, opts: ToastOptions = {}): void {
+  if (!toastHost || !toastHost.isConnected) {
+    toastHost = el("div", { class: "pbx-toasts", attrs: { [ROOT_MARK]: "", role: "status", "aria-live": "polite" } });
+    document.body.append(toastHost);
+  }
+  const node = el("div", { class: "pbx-toast" }, [el("span", { text: message })]);
+  if (opts.actionLabel && opts.onAction) {
+    node.append(el("button", { attrs: { type: "button" }, text: opts.actionLabel, on: { click: () => { node.remove(); opts.onAction!(); } } }));
+  }
+  toastHost.append(node);
+  setTimeout(() => node.remove(), opts.duration ?? 3200);
+}
+
+// ---------- 确认框（替换 window.confirm，支持 Esc / 焦点陷阱） ----------
+export function confirmDialog(title: string, body: string, confirmLabel: string, cancelLabel: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const overlay = openOverlay({ label: title, onClose: () => { if (!settled) resolve(false); } });
+    const dialog = el("div", { class: "pbx-dialog", attrs: { [ROOT_MARK]: "" } }, [
+      el("div", { class: "pbx-dialog-head", text: title }),
+      el("div", { class: "pbx-dialog-body" }, [el("p", { class: "pbx-sub", text: body })]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: cancelLabel, on: { click: () => overlay.close() } }),
+        el("button", {
+          class: "pbx-btn pbx-btn-primary",
+          attrs: { type: "button" },
+          text: confirmLabel,
+          on: { click: () => { settled = true; resolve(true); overlay.close(); } },
+        }),
+      ]),
+    ]);
+    overlay.content(dialog);
+  });
+}
