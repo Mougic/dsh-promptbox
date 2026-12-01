@@ -22,13 +22,14 @@ test("extractText：兼容字符串 / text / content / choices 形态", () => {
   assert.equal(extractText(null), null);
 });
 
-test("polishLocally：压缩空白、补输出格式占位、空输入返回 null", () => {
+test("polishLocally：套用标准提示词模板，空输入返回 null", () => {
   const r = polishLocally("  帮我   写总结 ");
   assert.equal(r.via, "local");
-  assert.ok(r.text.includes("【输出格式】"));
+  for (const field of ["【角色】：", "【背景/上下文】：", "【任务目标】：", "【输入内容】：", "【约束要求】：", "【输出格式】：", "【验收标准】："]) {
+    assert.ok(r.text.includes(field), "缺字段 " + field);
+  }
+  assert.ok(r.text.includes("帮我   写总结"), "原文完整进入【输入内容】");
   assert.equal(polishLocally("   "), null);
-  // 已有占位符时不重复补
-  assert.ok(!polishLocally("总结【内容】").text.includes("【输出格式】"));
 });
 
 test("请求校验：只放行 loopback 的 POST", () => {

@@ -7,19 +7,50 @@ export const POLISH_MAX_INPUT = 8000;
 /** host 半体注册、浏览器半体请求的润色路由（两半共用同一个常量，避免路径漂移） */
 export const POLISH_PATH = "/promptbox/api/polish";
 
+/** 标准提示词模板的固定骨架（与产品定义一致，客户端与 host 共用同一份顺序） */
+export const PROMPT_TEMPLATE_LINES = [
+  "【角色】：",
+  "【背景/上下文】：",
+  "【任务目标】：",
+  "【输入内容】：",
+  "【约束要求】：",
+  "  - 字数：",
+  "  - 语气风格：",
+  "  - 禁止事项：",
+  "【输出格式】：",
+  "【验收标准】：",
+  "【参考示例】（可选）",
+];
+
 /**
- * 润色指令。目标：把用户手写内容改写成结构化提示词，而不是回答问题。
+ * 把任意文本套进标准提示词模板：原文放进【输入内容】，其余字段留空待补。
+ * 纯本地、确定性强，AI 不可用时也能得到同一份结构。
+ */
+export function promptTemplate(text: string): string {
+  const body = String(text ?? "").trim();
+  const lines: string[] = [];
+  for (const line of PROMPT_TEMPLATE_LINES) {
+    lines.push(line);
+    if (line === "【输入内容】：" && body) lines.push(body);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * 格式化指令。目标：把用户手写内容整理成标准提示词模板，而不是回答问题。
  * 约束写进指令而不是后处理，避免二次改写引入语义漂移。
  */
 export function buildPolishInstruction(input: string): string {
   return [
-    "你是提示词优化助手。把下面用户提供的手写提示词改写为结构清晰的高质量提示词。",
+    "你是提示词格式化助手。把下面用户提供的内容整理成标准提示词模板，不要回答问题。",
+    "必须严格按以下字段与顺序输出，字段名原样保留：",
+    ...PROMPT_TEMPLATE_LINES,
     "要求：",
     "1. 保留原意与全部业务要求，不新增、不删减需求；",
-    "2. 保留【】占位符原样；",
-    "3. 明确任务目标、角色设定、约束条件与期望输出格式；",
+    "2. 保留【】占位符原样；无法判断的字段留空，不要编造；",
+    "3. 【输入内容】填入用户原文；【任务目标】用一句话概括；",
     "4. 只输出润色后的提示词正文，不要解释、不要前后缀。",
-    "待润色提示词：",
+    "待整理内容：",
     input,
   ].join("\n");
 }
@@ -37,18 +68,11 @@ export function extractText(r: unknown): string | null {
 }
 
 /**
- * 本地规则润色（降级路径）：宿主 AI 不可用时做确定性整理——
- * 修剪空白、压缩空行、无输出约束时补【输出格式】占位。不经网络，永远可用。
+ * 本地降级（宿主 AI 不可用时）：直接套用标准模板，原文进【输入内容】。
+ * 不经网络，永远可用，且与 AI 版本输出同一份骨架。
  */
 export function polishLocally(text: string): { text: string; via: "local" } | null {
   const input = String(text ?? "").trim();
   if (!input) return null;
-  let out = input
-    .replace(/[ \t]+/g, " ")           // 压缩空白
-    .replace(/\n{3,}/g, "\n\n")        // 压缩空行
-    .replace(/([，。！？；：])\s*\n/g, "$1\n"); // 标点后换行规整
-  if (!/输出格式|【/.test(out)) {
-    out += "\n\n【输出格式】"; // 无输出约束时补占位，提示用户补全
-  }
-  return { text: out, via: "local" };
+  return { text: promptTemplate(input), via: "local" };
 }

@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="PromptBox">
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="none" stroke="currentColor" stroke-width="3" opacity="0.9"/>
-  <path d="M14 24 32 14l18 10v22L32 50 14 46V24Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
-  <path d="M14 24 32 34l18-10M32 34v16" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+  <g fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M16 16a4 4 0 0 1 4-4h24a4 4 0 0 1 4 4v40L32 44 16 56V16z"/>
+    <path d="M32 21.5l2.35 5.76 6.21.46-4.76 4.02 1.49 6.04L32 34.5l-5.29 3.28 1.49-6.04-4.76-4.02 6.21-.46z"/>
+  </g>
 </svg>

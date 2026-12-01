@@ -85,6 +85,13 @@ export const CSS = `
 }
 .pbx-input:focus, .pbx-textarea:focus, .pbx-select:focus { outline: 2px solid var(--pbx-accent); outline-offset: 1px; }
 .pbx-search { flex: 1; min-width: 160px; }
+.pbx-select-tag { flex: 0 0 auto; max-width: 180px; }
+.pbx-backup-list { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; }
+.pbx-backup-item {
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+  border: 1px solid var(--pbx-border); border-radius: var(--pbx-radius);
+  background: var(--pbx-surface);
+}
 .pbx-textarea { min-height: 140px; resize: vertical; line-height: 1.6; }
 
 .pbx-rail-item {
@@ -107,11 +114,34 @@ export const CSS = `
 .pbx-card:focus-visible { outline: 2px solid var(--pbx-accent); outline-offset: 2px; }
 .pbx-card-main { flex: 1; min-width: 0; }
 .pbx-card-title { font-weight: 600; font-size: var(--pbx-fs); display: flex; align-items: center; gap: 6px; }
-.pbx-card-preview { color: var(--pbx-muted); font-size: var(--pbx-fs-sm); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbx-card-preview {
+  color: var(--pbx-muted); font-size: var(--pbx-fs-sm); margin-top: 3px;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; white-space: pre-wrap; word-break: break-word;
+}
+.pbx-card-preview[data-expanded="true"] {
+  display: block; -webkit-line-clamp: unset; max-height: 320px; overflow: auto;
+}
+.pbx-link {
+  margin-top: 2px; padding: 0; border: 0; background: transparent;
+  color: var(--pbx-accent); font-size: 11px; cursor: pointer; align-self: flex-start;
+}
+.pbx-link:focus-visible { outline: 2px solid var(--pbx-accent); outline-offset: 2px; }
 .pbx-card-actions { display: flex; gap: 2px; opacity: .55; }
 .pbx-card:hover .pbx-card-actions, .pbx-card:focus-within .pbx-card-actions { opacity: 1; }
-.pbx-badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--pbx-surface-2); color: var(--pbx-muted); }
-.pbx-badge-new { background: color-mix(in srgb, var(--pbx-accent) 18%, transparent); color: var(--pbx-accent); }
+/* 徽标：底色比卡片（currentColor 4%）更实，保证与底图区分 */
+.pbx-badge {
+  font-size: 11px; line-height: 1.6; padding: 0 7px; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 16%, Canvas);
+  border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  color: color-mix(in srgb, currentColor 82%, transparent);
+  white-space: nowrap;
+}
+.pbx-badge-new {
+  background: color-mix(in srgb, var(--pbx-accent) 24%, Canvas);
+  border-color: color-mix(in srgb, var(--pbx-accent) 52%, transparent);
+  color: color-mix(in srgb, var(--pbx-accent) 88%, currentColor);
+}
 
 .pbx-empty { margin: auto; text-align: center; color: var(--pbx-muted); padding: 32px 12px; }
 .pbx-empty-title { font-weight: 600; color: inherit; margin-bottom: 6px; }

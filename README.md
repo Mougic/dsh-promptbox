@@ -12,7 +12,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.1.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.2.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,8 @@ dsh --profile web --dump-config | grep dsh-promptbox
 - **另存为提示词**：AI 回复的操作行内多一枚按钮，一键把回复存成提示词
 - **编辑与整理**：新建 / 编辑 / 复制 / 移动分类 / 软删与恢复 / 彻底删除
 - **导入导出**：Markdown（带元数据注释，可回环）与 JSON，合并或覆盖两种导入方式
-- **AI 润色**：调用宿主已配置的模型把手写内容改写成结构化提示词；宿主不提供模型通道时自动降级为本地整理
+- **AI 提示词格式**：调用宿主已配置的模型把内容整理成标准提示词模板（角色 / 背景 / 目标 / 输入 / 约束 / 输出格式 / 验收标准）；宿主不提供模型通道时直接套用本地模板
+- **月度备份快照**：每月首次打开时自动在本地保存 Markdown + JSON 快照，面板「备份查看」可回看与导出
 - **预置升级**：35 张预置卡按内容指纹同步，用户改过的不覆盖、删过的不复活
 - **中英双语**：面板文案与预置标题跟随语言，用户自定义内容不翻译
 
@@ -81,7 +82,7 @@ npm run pack         # npm pack --dry-run
 
 1. 预置卡正文仍是结构校验用的占位文案，正式文案待补（见 `docs/open-questions.md`）。
 2. 入口与「另存为」按钮靠 DOM 定位（多级候选 + 幂等标记），DSH 大改版布局时需要调整 `src/client/dom.ts`。
-3. AI 润色依赖宿主 `webServer` 与 `llm` 服务；缺少任一服务时按钮降级为本地整理，不报错。
+3. AI 提示词格式依赖宿主 `webServer` 与 `llm` 服务；缺少任一服务时按钮降级为本地模板，不报错。
 4. 触屏手势、axe-core 自动回归、Safari 导出兜底尚未实现。
 
 ## License

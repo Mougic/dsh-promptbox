@@ -5,6 +5,7 @@ import type { Card, UIPrefs } from "../core/types.ts";
 import { KEYS, type Store } from "../core/store.ts";
 import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown } from "../core/transfer.ts";
 import { defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive } from "../core/prefs.ts";
+import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import { resolveLocale } from "./logic.ts";
@@ -12,7 +13,7 @@ import { CSS, STYLE_ID } from "./styles.ts";
 import {
   ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findCopyButton, insertIntoComposer, readMessageText, type Composer,
 } from "./dom.ts";
-import { Panel, DELETED_VIEW, openEditorDialog, type PanelHost } from "./views.ts";
+import { Panel, DELETED_VIEW, openBackupDialog, openEditorDialog, type PanelHost } from "./views.ts";
 import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
 
 const ENTRY_ID = "promptbox-entry";
@@ -91,6 +92,46 @@ export class App {
       });
       markBackupReminded(this.storage, rec);
     }
+    this.ensureMonthlySnapshot();
+  }
+
+  // ---------- 月度本地快照（Markdown + JSON） ----------
+  private snapshotContent() {
+    return { md: exportMarkdown(this.store.state), json: exportJson(this.store.state, []) };
+  }
+
+  /** 每月首次打开时自动保存一份本地快照（覆盖每月 1 号及当月漏开的场景） */
+  private ensureMonthlySnapshot(): void {
+    const list = loadSnapshots(this.storage);
+    if (hasSnapshotForMonth(list)) return;
+    const result = saveSnapshot(this.storage, this.snapshotContent());
+    if (!result.saved && result.reason === "WRITE_FAILED") {
+      // 存储不足时静默跳过，不打扰使用
+    }
+  }
+
+  private backupNow(): void {
+    const result = saveSnapshot(this.storage, this.snapshotContent());
+    this.notify(result.saved ? this.t("toast.snapshotSaved") : this.t("toast.snapshotFail"));
+  }
+
+  private exportSnapshot(id: string, kind: "md" | "json"): void {
+    const snap = loadSnapshots(this.storage).find((s) => s.id === id);
+    if (!snap) return;
+    if (kind === "md") this.download(mdFilename(), snap.md);
+    else this.download(`promptbox-${new Date(snap.at).toISOString().slice(0, 10)}.json`, snap.json);
+  }
+
+  private openBackups(): void {
+    openBackupDialog({
+      t: this.t,
+      locale: this.locale,
+      list: () => loadSnapshots(this.storage),
+      onBackupNow: () => this.backupNow(),
+      onExportSnapshot: (id, kind) => this.exportSnapshot(id, kind),
+      onDeleteSnapshot: (id) => { removeSnapshot(this.storage, id); },
+      onClosed: () => this.panel?.view.render(),
+    });
   }
 
   // ---------- 样式 ----------
@@ -113,7 +154,7 @@ export class App {
       attrs: { id: ENTRY_ID, type: "button", title: this.t("entry.tooltip"), "aria-label": this.t("aria.entry") },
       on: { click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); } },
       dataset: { promptboxRoot: "" },
-    }, [icon("flag"), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
+    }, [icon("bookmark"), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
     button.dataset.promptboxRoot = "";
 
     const anchor = this.doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]')
@@ -177,7 +218,7 @@ export class App {
             this.openSaveAs(text);
           },
         },
-      }, [icon("flag")]);
+      }, [icon("bookmark")]);
       copyBtn.insertAdjacentElement("afterend", btn);
     }
   }
@@ -195,15 +236,29 @@ export class App {
       onInsert: (card) => this.insertCard(card),
       onExport: (kind) => this.exportFlow(kind),
       onImport: () => this.importFlow(),
+      onBackupView: () => this.openBackups(),
       onReload: () => this.rebuild(),
       onEdit: (card) => this.openEditor(card),
       toast: (msg, opts) => this.notify(msg, opts),
     };
   }
 
+  /** 「全部」导航已移除：缺省/失效的分类回退到第一个真实分类 */
+  private ensureActiveCategory(): void {
+    const id = this.ui.activeCategoryId;
+    const categories = this.store.state.categories;
+    const valid = Boolean(id) && id !== "cat_all" && id !== DELETED_VIEW && categories.some((c) => c.id === id);
+    if (valid) return;
+    const first = [...categories]
+      .filter((c) => c.builtin !== "all")
+      .sort((a, b) => a.order - b.order)[0];
+    this.ui.activeCategoryId = first?.id || "cat_import";
+    saveUI(this.storage, this.ui);
+  }
+
   private openPanel(): void {
     if (this.panel) return;
-    if (this.ui.activeCategoryId === DELETED_VIEW) this.ui.activeCategoryId = "cat_all";
+    this.ensureActiveCategory();
     const overlay = openOverlay({
       label: this.t("panel.title"),
       onClose: () => { this.panel = null; },
