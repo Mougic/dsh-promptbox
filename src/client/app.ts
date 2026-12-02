@@ -124,12 +124,17 @@ export class App {
       const composer = findComposer(this.doc);
       if (composer && this.stripEl?.isConnected) this.positionStrip(composer.el as HTMLElement);
     };
+    const onKeydown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && this.stripEl) this.hideQuickStrip();
+    };
     this.doc.addEventListener("focusin", onFocusIn);
     this.doc.addEventListener("focusout", onFocusOut);
+    this.doc.addEventListener("keydown", onKeydown);
     window.addEventListener("resize", onResize);
     this.disposers.push(() => {
       this.doc.removeEventListener("focusin", onFocusIn);
       this.doc.removeEventListener("focusout", onFocusOut);
+      this.doc.removeEventListener("keydown", onKeydown);
       window.removeEventListener("resize", onResize);
     });
   }
@@ -343,6 +348,7 @@ export class App {
 
   private openPanel(): void {
     if (this.panel) return;
+    this.hideQuickStrip(); // 面板与快捷条不重叠
     this.ensureActiveCategory();
     const overlay = openOverlay({
       label: this.t("panel.title"),

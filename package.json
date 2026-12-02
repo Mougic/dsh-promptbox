@@ -1,6 +1,6 @@
 {
   "name": "dsh-promptbox",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "PromptBox（提示词盒子）— DeepSeek Harness (DSH) Web 客户端插件：提示词库、快捷收藏、导入导出",
   "type": "module",
   "main": "lib/index.js",

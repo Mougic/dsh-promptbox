@@ -92,12 +92,14 @@ export class Panel {
   private tagSelect: HTMLSelectElement;
   private footEl: HTMLElement;
   private bannerEl: HTMLElement;
+  private titleEl: HTMLElement;
   private debounce: number | null = null;
   private dropLine: HTMLElement;
   private hoverCard: HTMLElement | null = null;
   private hoverTimer: number | null = null;
   private pressTimer: number | null = null;
   private dragCardId: string | null = null;
+  private suppressClickUntil = 0;
 
   constructor(host: PanelHost) {
     this.host = host;
@@ -143,6 +145,7 @@ export class Panel {
         },
       },
     });
+    this.titleEl = el("span", { class: "pbx-title", text: host.t("panel.title") });
     this.footEl = el("div", { class: "pbx-footer" });
     this.bannerEl = el("div", {});
     this.root = this.build();
@@ -174,7 +177,7 @@ export class Panel {
   private build(): HTMLElement {
     const t = this.host.t;
     const header = el("div", { class: "pbx-panel-header" }, [
-      el("span", { class: "pbx-title", text: t("panel.title") }),
+      this.titleEl,
       el("span", { class: "pbx-version", text: `v${PLUGIN_VERSION_STRING}` }),
       el("span", { class: "pbx-sub pbx-hide-compact", text: t("panel.subtitle") }),
       el("span", { class: "pbx-grow" }),
@@ -182,7 +185,7 @@ export class Panel {
         class: "pbx-btn pbx-btn-ghost",
         attrs: { type: "button", title: t("header.lang"), "aria-label": t("header.lang") },
         on: { click: () => this.toggleLocale() },
-      }, [el("span", { class: "pbx-btn-label", text: t("header.lang") })]),
+      }, [icon("globe"), el("span", { class: "pbx-btn-label", text: t("header.lang") })]),
       el("button", {
         class: "pbx-btn",
         attrs: { type: "button", title: t("header.import"), "aria-label": t("header.import") },
@@ -240,7 +243,8 @@ export class Panel {
 
   // ---------- 渲染 ----------
   render(): void {
-    // #16 紧凑模式：搜索框只留放大镜（不显示占位提示文字）
+    // #16 紧凑模式：标题缩写、搜索框只留放大镜（不显示占位提示文字）
+    this.titleEl.textContent = this.compact ? "Prompt" : this.host.t("panel.title");
     this.searchInput.placeholder = this.compact ? "" : this.host.t("search.placeholder");
     this.renderBanner();
     this.renderRail();
@@ -352,14 +356,14 @@ export class Panel {
     });
     // #7 跨分类拖拽目标高亮
     node.addEventListener("dragover", (ev) => {
-      if (!this.dragCardId) return;
+      if (!this.dragCardId || cat.builtin === "all") return;
       ev.preventDefault();
       node.classList.add("pbx-drop-tab");
     });
     node.addEventListener("dragleave", () => node.classList.remove("pbx-drop-tab"));
     node.addEventListener("drop", (ev) => {
       node.classList.remove("pbx-drop-tab");
-      if (!this.dragCardId) return;
+      if (!this.dragCardId || cat.builtin === "all") return;
       ev.preventDefault();
       const id = this.dragCardId;
       this.dragCardId = null;
@@ -588,6 +592,7 @@ export class Panel {
     row.addEventListener("pointercancel", clear);
     row.addEventListener("dragstart", (ev) => {
       this.dragCardId = card.id;
+      this.suppressClickUntil = Date.now() + 400; // 拖拽结束后的 click 不再触发填入
       row.classList.add("is-dragging");
       try { (ev as DragEvent).dataTransfer?.setData("text/plain", card.id); } catch { /* 忽略 */ }
       (ev as DragEvent).dataTransfer!.effectAllowed = "move";
@@ -643,6 +648,7 @@ export class Panel {
   }
 
   private onCardClick(ev: MouseEvent, card: Card, index: number): void {
+    if (Date.now() < this.suppressClickUntil) return; // 刚拖拽完，忽略误触
     // #3 徽标点击不触发填入（徽标自己有 stopPropagation，这里兜底）
     if ((ev.target as HTMLElement).closest(".pbx-badge")) return;
     if (ev.metaKey || ev.ctrlKey) {
