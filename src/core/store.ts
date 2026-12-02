@@ -63,6 +63,56 @@ export function estimateBytes(s: string): number {
 // localStorage 常见配额 5MB；写入前按比例预警（规格 2.5）
 export const STORAGE_QUOTA_BYTES = 5 * 1024 * 1024;
 
+// ---------- 分类归一化（幂等） ----------
+// 修复历史数据/导入产生的空名、重复 id、缺失内置分类；不删有名字的用户分类。
+export function normalizeCategories(state: any): boolean {
+  const src: any[] = Array.isArray(state.categories) ? state.categories : [];
+  const map = new Map<string, any>();
+  for (const raw of src) {
+    if (!raw || typeof raw !== "object" || !raw.id) continue;
+    const id = String(raw.id);
+    const name = String(raw.name ?? "").trim();
+    const existing = map.get(id);
+    if (!existing) {
+      map.set(id, { ...raw, name });
+      continue;
+    }
+    // 同一 id 的重复项：合并有效字段，避免出现「同 id 多条导航」
+    if (!existing.name && name) existing.name = name;
+    if (!existing.nameEn && raw.nameEn) existing.nameEn = raw.nameEn;
+    if (!existing.builtin && raw.builtin) existing.builtin = raw.builtin;
+  }
+  const ensure = (id: string, name: string, nameEn: string, builtin: any, order: number) => {
+    const cur = map.get(id);
+    if (!cur) {
+      map.set(id, { id, name, nameEn, builtin, order });
+      return;
+    }
+    cur.builtin = builtin;
+    if (builtin !== "primary" || !String(cur.name || "").trim()) cur.name = name;
+    if (!cur.nameEn) cur.nameEn = nameEn;
+    if (cur.order === undefined || cur.order === null) cur.order = order;
+  };
+  ensure(BUILTIN_IDS.quick, "快捷区", "Quick Access", "quick", 0);
+  ensure(BUILTIN_IDS.all, "全部", "All", "all", 1);
+  ensure(BUILTIN_IDS.import, "新导入", "New Imports", "import", 999900);
+
+  // 无名且非内置的分类丢弃（其卡片随后由 repairDanglingCards 归入「新导入」）
+  const next = [...map.values()]
+    .filter((c) => String(c.name || "").trim() || c.builtin)
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const kept = new Set(next.map((c) => c.id));
+  const dropped = new Set(src.map((c: any) => c && c.id).filter((id: any) => id && !kept.has(id)));
+  if (dropped.size && Array.isArray(state.cards)) {
+    for (const card of state.cards) {
+      if (card && dropped.has(card.categoryId)) card.categoryId = BUILTIN_IDS.import;
+    }
+  }
+  const changed = JSON.stringify(next) !== JSON.stringify(src);
+  state.categories = next;
+  return changed;
+}
+
 // ---------- 迁移（规格 2.3：原子、幂等、可回滚） ----------
 export function migrate(raw, storage: any, now = Date.now()) {
   if (!raw) return null;

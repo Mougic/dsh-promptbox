@@ -50,7 +50,7 @@ test("bootstrapState：旧数据迁移 + 同名预置分类合并", () => {
 test("bootstrapUI：加载 UI 偏好", () => {
   const s = memStorage();
   const ui = bootstrapUI(s);
-  assert.equal(ui.activeCategoryId, "cat_quick");
+  assert.equal(ui.activeCategoryId, "cat_all");
 });
 
 // ---------- 本轮修复回归 ----------

@@ -50,6 +50,17 @@ const ICONS = {
   trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4.8h6V7M6.5 7l.8 12.2h9.4L17.5 7"/></svg>',
   sparkle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M12 3.5l1.8 4.7 4.7 1.8-4.7 1.8L12 16.5l-1.8-4.7L5.5 10l4.7-1.8z"/><path d="M18.5 15.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 1.8"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="M4.5 19.5l.9-3.7L15.9 5.3a1.7 1.7 0 0 1 2.4 0l.4.4a1.7 1.7 0 0 1 0 2.4L8.2 18.6z"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="9" y="9" width="10.5" height="10.5" rx="2"/><path d="M14.5 6.5V6a1.8 1.8 0 0 0-1.8-1.8H6A1.8 1.8 0 0 0 4.2 6v6.7A1.8 1.8 0 0 0 6 14.5h.5"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.8 8.2V6.6a1.6 1.6 0 0 1 1.6-1.6h3.9l1.9 2h7.4a1.6 1.6 0 0 1 1.6 1.6v8.8a1.6 1.6 0 0 1-1.6 1.6H5.4a1.6 1.6 0 0 1-1.6-1.6z"/></svg>',
+  chevronDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>',
+  chevronRight: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 7l5 5-5 5"/></svg>',
+  arrowUp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V6m0 0l-5 5m5-5l5 5"/></svg>',
+  arrowDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v13m0 0l5-5m-5 5l-5-5"/></svg>',
+  tag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4.6 12.4l7-7.4h7.8v7.8l-7.4 7a1.6 1.6 0 0 1-2.3 0l-5.1-5.1a1.6 1.6 0 0 1 0-2.3z"/><circle cx="15.4" cy="8.6" r="1.2"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 7h9M5 12h6M5 17h3"/></svg>',
+  grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="1.4"/><circle cx="15" cy="7" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="17" r="1.4"/><circle cx="15" cy="17" r="1.4"/></svg>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -192,7 +203,16 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
     if (!menu.contains(ev.target as Node)) cleanup();
   };
   const onKey = (ev: KeyboardEvent) => {
-    if (ev.key === "Escape") cleanup();
+    if (ev.key === "Escape") { ev.preventDefault(); cleanup(); return; }
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+    ev.preventDefault();
+    const list = Array.from(menu.querySelectorAll<HTMLElement>(".pbx-menu-item"));
+    if (!list.length) return;
+    const current = list.indexOf(document.activeElement as HTMLElement);
+    const next = ev.key === "ArrowDown"
+      ? (current + 1) % list.length
+      : (current - 1 + list.length) % list.length;
+    list[next]?.focus();
   };
   function cleanup() {
     document.removeEventListener("mousedown", onDocClick, true);
@@ -205,6 +225,47 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
     menu.querySelector<HTMLElement>(".pbx-menu-item")?.focus();
   }, 0);
   return cleanup;
+}
+
+// ---------- 文本输入框（替换 window.prompt：宿主 webview 常禁用原生 prompt） ----------
+export function promptDialog(
+  title: string,
+  label: string,
+  initial: string,
+  okLabel: string,
+  cancelLabel: string,
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const overlay = openOverlay({ label: title, onClose: () => { if (!settled) resolve(null); } });
+    const input = el("input", { class: "pbx-input", attrs: { type: "text", value: initial, "aria-label": label } });
+    const finish = (value: string | null) => {
+      settled = true;
+      resolve(value);
+      overlay.close();
+    };
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); finish(input.value.trim() || null); }
+    });
+    const dialog = el("div", { class: "pbx-dialog", attrs: { [ROOT_MARK]: "" } }, [
+      el("div", { class: "pbx-dialog-head", text: title }),
+      el("div", { class: "pbx-dialog-body" }, [
+        el("label", { class: "pbx-label", text: label }),
+        input,
+      ]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: cancelLabel, on: { click: () => finish(null) } }),
+        el("button", {
+          class: "pbx-btn pbx-btn-primary",
+          attrs: { type: "button" },
+          text: okLabel,
+          on: { click: () => finish(input.value.trim() || null) },
+        }),
+      ]),
+    ]);
+    overlay.content(dialog);
+    setTimeout(() => { input.focus(); input.select(); }, 0);
+  });
 }
 
 // ---------- Toast ----------

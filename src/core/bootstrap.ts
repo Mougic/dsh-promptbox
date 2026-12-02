@@ -3,7 +3,7 @@
 //   迁移失败保留旧键，绝不覆盖用户原始数据；
 //   写盘失败（存储满）不阻断启动，降级只读；
 //   数据无实质变化时不写盘，revision 不空转。
-import { KEYS, Store, migrate, emptyState, type StorageLike } from "./store.ts";
+import { KEYS, Store, migrate, emptyState, normalizeCategories, type StorageLike } from "./store.ts";
 import { mergePresets } from "./presets.ts";
 import { loadUI } from "./prefs.ts";
 import { PLUGIN_VERSION } from "./version.ts";
@@ -55,6 +55,9 @@ export function bootstrapState(storage: StorageLike, opts: { pluginVersion?: num
       state = emptyState();
     }
   }
+
+  // 分类归一化：清理空名/重复 id，补齐内置分类（幂等；有改动即触发写盘）
+  normalizeCategories(state);
 
   const before = JSON.stringify(state);
   const result = mergePresets(state, opts.pluginVersion ?? PLUGIN_VERSION);

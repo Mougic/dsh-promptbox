@@ -48,9 +48,15 @@ export interface State {
 export interface UIPrefs {
   activeCategoryId: string;
   tagFilter: string;
+  /** 预置小类（badge）筛选，与 tagFilter 互斥展示 */
+  badgeFilter?: string;
   locale: "auto" | "zh" | "en";
   searchHistory: string[];
   lastCategoryId: string;
   draftConflictPolicy?: "ask" | "append" | "replace";
   draftConflictUntil?: number;
+  /** 每个分类的排序策略：manual=拖拽顺序，usage=使用频率降序（默认） */
+  sortByCategory?: Record<string, "manual" | "usage">;
+  /** 布局模式记忆：标准 / 窄紧凑 */
+  layoutMode?: "standard" | "compact";
 }

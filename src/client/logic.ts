@@ -5,6 +5,21 @@ export interface View {
   categoryId: string;
   query: string;
   tag: string;
+  badge?: string;
+}
+
+/** 排序策略：manual 用拖拽 order；usage 按使用次数降序（同频再按 order） */
+export type SortMode = "manual" | "usage";
+
+export function sortCards(cards: Card[], mode: SortMode = "usage"): Card[] {
+  const list = [...cards];
+  if (mode === "manual") return list.sort((a, b) => a.order - b.order);
+  return list.sort(
+    (a, b) =>
+      (b.usageCount || 0) - (a.usageCount || 0) ||
+      (b.lastUsedAt || 0) - (a.lastUsedAt || 0) ||
+      a.order - b.order,
+  );
 }
 
 /** 侧栏可见分类：内置 Tab 在前，用户/预置分类按 order 递增，虚拟 Tab「全部」始终可用 */
@@ -27,11 +42,12 @@ export function categoryCards(state: State, categoryId: string): Card[] {
 }
 
 /** 面板主列表：分类 → 标签 → 关键词（多关键词 AND，大小写不敏感） */
-export function visibleCards(state: State, view: View): Card[] {
+export function visibleCards(state: State, view: View, sort: SortMode = "usage"): Card[] {
   const base = categoryCards(state, view.categoryId);
   const kw = view.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  return base.filter((c) => {
+  const filtered = base.filter((c) => {
     if (view.tag && !(c.tags || []).includes(view.tag)) return false;
+    if (view.badge && !(c.badges || []).includes(view.badge)) return false;
     if (!kw.length) return true;
     return kw.every(
       (k) =>
@@ -40,6 +56,7 @@ export function visibleCards(state: State, view: View): Card[] {
         (c.tags || []).some((t) => t.toLowerCase().includes(k)),
     );
   });
+  return sortCards(filtered, sort);
 }
 
 export function categoryCount(state: State, categoryId: string): number {
@@ -89,4 +106,74 @@ export function formatTime(ts: number, locale: "zh" | "en"): string {
   const p = (n: number) => String(n).padStart(2, "0");
   const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   return locale === "zh" ? stamp : stamp;
+}
+
+// ---------- 三级标签索引：分类（一级）→ 预置小类 badge（二级）→ 用户 tag（三级） ----------
+export interface TagGroup {
+  categoryId: string;
+  label: string;
+  badges: string[];
+  tags: string[];
+}
+
+export function tagTaxonomy(state: State): TagGroup[] {
+  const groups = new Map<string, TagGroup>();
+  for (const cat of railCategories(state)) {
+    if (cat.builtin === "all") continue;
+    groups.set(cat.id, { categoryId: cat.id, label: cat.name, badges: [], tags: [] });
+  }
+  const seenBadge = new Set<string>();
+  const seenTag = new Set<string>();
+  for (const c of activeCards(state)) {
+    const g = groups.get(c.categoryId);
+    if (!g) continue;
+    for (const b of c.badges || []) {
+      if (seenBadge.has(b)) continue;
+      seenBadge.add(b);
+      g.badges.push(b);
+    }
+    for (const t of c.tags || []) {
+      if (seenTag.has(t)) continue;
+      seenTag.add(t);
+      g.tags.push(t);
+    }
+  }
+  return [...groups.values()].filter((g) => g.badges.length || g.tags.length);
+}
+
+// ---------- Markdown 轻量解析（只用于展示；不执行 HTML） ----------
+export interface MdBlock {
+  kind: "p" | "li" | "h" | "code";
+  text: string;
+}
+
+export function markdownBlocks(text: string): MdBlock[] {
+  const out: MdBlock[] = [];
+  let inCode = false;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, "");
+    if (/^\s*```/.test(line)) { inCode = !inCode; continue; }
+    if (inCode) { out.push({ kind: "code", text: line }); continue; }
+    if (!line.trim()) continue;
+    if (/^\s*[-*+]\s+/.test(line)) out.push({ kind: "li", text: line.replace(/^\s*[-*+]\s+/, "") });
+    else if (/^#{1,6}\s+/.test(line)) out.push({ kind: "h", text: line.replace(/^#{1,6}\s+/, "") });
+    else out.push({ kind: "p", text: line.trim() });
+  }
+  return out;
+}
+
+/** 命中区间（大小写不敏感、包含匹配），用于搜索高亮 */
+export function matchRanges(text: string, query: string): Array<[number, number]> {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return [];
+  const hay = text.toLowerCase();
+  const ranges: Array<[number, number]> = [];
+  let from = 0;
+  for (;;) {
+    const i = hay.indexOf(q, from);
+    if (i < 0) break;
+    ranges.push([i, i + q.length]);
+    from = i + Math.max(1, q.length);
+  }
+  return ranges;
 }

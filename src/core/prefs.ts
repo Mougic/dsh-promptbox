@@ -20,13 +20,16 @@ export function loadUI(storage) {
 
 export function defaultUI() {
   return {
-    activeCategoryId: "cat_quick", // 快捷区默认选中（规格 3.2③）
+    activeCategoryId: "cat_all", // 默认「全部」
     tagFilter: "",
+    badgeFilter: "",
     locale: "auto", // "auto" | "zh" | "en"
     searchHistory: [], // 上限 10（2.5）
-    lastCategoryId: "cat_quick",
+    lastCategoryId: "cat_all",
     draftConflictPolicy: "ask", // "ask" | "append" | "replace"
     draftConflictUntil: 0, // 「不再询问」5 分钟复用的时间戳
+    sortByCategory: {}, // 缺省按使用频率降序；拖拽后写 manual
+    layoutMode: "standard", // "standard" | "compact"
   };
 }
 

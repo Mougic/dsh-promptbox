@@ -21,14 +21,14 @@ function memStorage() {
 test("loadUI：默认值与合并", () => {
   const s = memStorage();
   const ui = loadUI(s);
-  assert.equal(ui.activeCategoryId, "cat_quick");
+  assert.equal(ui.activeCategoryId, "cat_all");
   assert.equal(ui.locale, "auto");
   assert.deepEqual(ui.searchHistory, []);
   // 已存数据合并
   s.setItem(UI_KEY, JSON.stringify({ locale: "en" }));
   const ui2 = loadUI(s);
   assert.equal(ui2.locale, "en");
-  assert.equal(ui2.activeCategoryId, "cat_quick", "未设字段用默认");
+  assert.equal(ui2.activeCategoryId, "cat_all", "未设字段用默认");
 });
 
 test("pushSearchHistory：去重置顶、上限 10", () => {

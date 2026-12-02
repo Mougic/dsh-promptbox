@@ -12,7 +12,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.2.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.3.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox

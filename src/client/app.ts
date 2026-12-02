@@ -13,7 +13,7 @@ import { CSS, STYLE_ID } from "./styles.ts";
 import {
   ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findCopyButton, insertIntoComposer, readMessageText, type Composer,
 } from "./dom.ts";
-import { Panel, DELETED_VIEW, openBackupDialog, openEditorDialog, type PanelHost } from "./views.ts";
+import { Panel, ALL_VIEW, DELETED_VIEW, openBackupDialog, openEditorDialog, quickStrip, type PanelHost } from "./views.ts";
 import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
 
 const ENTRY_ID = "promptbox-entry";
@@ -35,6 +35,7 @@ export class App {
   private observer: MutationObserver | null = null;
   private throttle: number | null = null;
   private disposers: (() => void)[] = [];
+  private stripEl: HTMLElement | null = null;
   private readonly storage: Storage;
 
   constructor(ctx: any) {
@@ -54,6 +55,7 @@ export class App {
     this.injectStyles();
     this.ensureEntry();
     this.startObserver();
+    this.watchComposer();
     this.afterBoot();
     return { dispose: () => this.dispose() };
   }
@@ -61,6 +63,7 @@ export class App {
   private dispose(): void {
     this.observer?.disconnect();
     this.observer = null;
+    this.hideQuickStrip();
     if (this.throttle !== null) window.clearTimeout(this.throttle);
     this.panel?.overlay.close();
     this.panel = null;
@@ -93,6 +96,89 @@ export class App {
       markBackupReminded(this.storage, rec);
     }
     this.ensureMonthlySnapshot();
+    // #21 最近删除：超过 30 天的条目自动清理
+    const purged = this.store.purgeExpiredDeleted();
+    if (purged) toast(this.t("toast.purged", { count: purged }));
+  }
+
+  // ---------- #12 输入区快捷卡片条 ----------
+  private watchComposer(): void {
+    const onFocusIn = (ev: FocusEvent) => {
+      const composer = findComposer(this.doc);
+      if (!composer) return;
+      const target = ev.target as Node | null;
+      if (target && (composer.el.contains(target) || this.stripEl?.contains(target))) {
+        this.showQuickStrip(composer.el as HTMLElement);
+      }
+    };
+    const onFocusOut = () => {
+      window.setTimeout(() => {
+        const active = document.activeElement as Node | null;
+        if (active && this.stripEl?.contains(active)) return;
+        const composer = findComposer(this.doc);
+        if (composer && composer.el.contains(active)) return;
+        this.hideQuickStrip();
+      }, 90);
+    };
+    const onResize = () => {
+      const composer = findComposer(this.doc);
+      if (composer && this.stripEl?.isConnected) this.positionStrip(composer.el as HTMLElement);
+    };
+    this.doc.addEventListener("focusin", onFocusIn);
+    this.doc.addEventListener("focusout", onFocusOut);
+    window.addEventListener("resize", onResize);
+    this.disposers.push(() => {
+      this.doc.removeEventListener("focusin", onFocusIn);
+      this.doc.removeEventListener("focusout", onFocusOut);
+      window.removeEventListener("resize", onResize);
+    });
+  }
+
+  private showQuickStrip(composer: HTMLElement): void {
+    const host = this.stripHost();
+    if (!host) return;
+    if (this.stripEl?.isConnected) return;
+    const strip = quickStrip(host, (card) => { void this.insertCard(card, { keepFocus: true }); });
+    if (!strip.childElementCount) return;
+    this.stripEl = strip;
+    // 点击快捷区不抢焦点：mousedown 阻止默认行为即可
+    strip.addEventListener("mousedown", (ev) => {
+      if ((ev.target as HTMLElement).closest("button")) ev.preventDefault();
+    });
+    this.doc.body.append(strip);
+    this.positionStrip(composer);
+  }
+
+  private positionStrip(composer: HTMLElement): void {
+    if (!this.stripEl) return;
+    const rect = composer.getBoundingClientRect();
+    this.stripEl.style.left = `${Math.max(8, rect.left)}px`;
+    this.stripEl.style.top = `${Math.min(rect.bottom + 8, window.innerHeight - 64)}px`;
+    this.stripEl.style.width = `${Math.min(rect.width, window.innerWidth - 16)}px`;
+  }
+
+  private hideQuickStrip(): void {
+    this.stripEl?.remove();
+    this.stripEl = null;
+  }
+
+  private stripHost(): PanelHost | null {
+    if (!this.panel) {
+      // 快捷条复用同一份数据与卡片结构，但没有面板浮层：用一个轻量 host
+      return {
+        t: this.t, store: this.store, ui: this.ui, locale: this.locale, readonly: this.store.readOnly,
+        saveUI: () => saveUI(this.storage, this.ui),
+        onClose: () => this.hideQuickStrip(),
+        onInsert: (card) => { void this.insertCard(card, { keepFocus: true }); },
+        onExport: (kind) => this.exportFlow(kind),
+        onImport: () => this.importFlow(),
+        onBackupView: () => this.openBackups(),
+        onReload: () => this.rebuild(),
+        onEdit: (card) => this.openEditor(card),
+        toast: (msg, opts) => this.notify(msg, opts),
+      };
+    }
+    return this.panelHost(this.panel.overlay, () => this.panel?.view ?? null);
   }
 
   // ---------- 月度本地快照（Markdown + JSON） ----------
@@ -235,6 +321,7 @@ export class App {
       onClose: () => overlay.close(),
       onInsert: (card) => this.insertCard(card),
       onExport: (kind) => this.exportFlow(kind),
+      onExportCards: (cards, kind) => this.exportCards(cards, kind),
       onImport: () => this.importFlow(),
       onBackupView: () => this.openBackups(),
       onReload: () => this.rebuild(),
@@ -243,16 +330,14 @@ export class App {
     };
   }
 
-  /** 「全部」导航已移除：缺省/失效的分类回退到第一个真实分类 */
+  /** 校验当前分类：失效则回退；「全部」是合法视图 */
   private ensureActiveCategory(): void {
     const id = this.ui.activeCategoryId;
+    if (id === ALL_VIEW) return;
     const categories = this.store.state.categories;
-    const valid = Boolean(id) && id !== "cat_all" && id !== DELETED_VIEW && categories.some((c) => c.id === id);
+    const valid = Boolean(id) && id !== DELETED_VIEW && categories.some((c) => c.id === id);
     if (valid) return;
-    const first = [...categories]
-      .filter((c) => c.builtin !== "all")
-      .sort((a, b) => a.order - b.order)[0];
-    this.ui.activeCategoryId = first?.id || "cat_import";
+    this.ui.activeCategoryId = ALL_VIEW;
     saveUI(this.storage, this.ui);
   }
 
@@ -285,13 +370,15 @@ export class App {
   }
 
   // ---------- 填入输入框 ----------
-  private async insertCard(card: Card): Promise<void> {
+  private async insertCard(card: Card, opts: { keepFocus?: boolean } = {}): Promise<void> {
     const composer = findComposer(this.doc);
     if (!composer) {
       this.notify(this.t("toast.composerMissing"));
       return;
     }
-    const mode = await this.decideInsertMode(composer);
+    const mode = opts.keepFocus
+      ? (composerIsEmpty(composer) ? "replace" : "append")
+      : await this.decideInsertMode(composer);
     if (!mode) return;
     const ok = insertIntoComposer(composer, card.prompt || card.title, mode);
     if (!ok.ok) {
@@ -300,7 +387,15 @@ export class App {
     }
     this.store.recordUsage(card.id);
     this.notify(this.t("toast.inserted"));
-    this.panel?.overlay.close();
+    if (opts.keepFocus) {
+      // #12：点击快捷卡片后输入框保持聚焦，快捷区刷新（排序按使用频次）
+      try { (composer.el as HTMLElement).focus(); } catch { /* 忽略 */ }
+      this.hideQuickStrip();
+      const again = findComposer(this.doc);
+      if (again) this.showQuickStrip(again.el as HTMLElement);
+    } else {
+      this.panel?.overlay.close();
+    }
   }
 
   private async decideInsertMode(composer: Composer): Promise<"replace" | "append" | null> {
@@ -420,8 +515,15 @@ export class App {
     this.notify(this.t("toast.exported"));
   }
 
-  private download(filename: string, content: string): void {
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  /** 批量导出选中卡片（#22）：沿用同一套导出格式 */
+  private exportCards(cards: Card[], kind: "md" | "json"): void {
+    const pseudo = { ...this.store.state, cards: cards.filter((c) => !c.deletedAt) };
+    if (kind === "md") this.download(mdFilename(), exportMarkdown(pseudo as any));
+    else this.download(`promptbox-selected-${new Date().toISOString().slice(0, 10)}.json`, exportJson(pseudo as any, []));
+    this.notify(this.t("toast.exported"));
+  }
+
+  private download(filename: string, content: string): void {    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = el("a", { attrs: { href: url, download: filename } });
     this.doc.body.append(a);
