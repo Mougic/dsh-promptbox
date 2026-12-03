@@ -62,6 +62,8 @@ const ICONS = {
   sort: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 7h9M5 12h6M5 17h3"/></svg>',
   grip: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="7" r="1.4"/><circle cx="15" cy="7" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="17" r="1.4"/><circle cx="15" cy="17" r="1.4"/></svg>',
   globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M4.2 12h15.6M12 4c2.2 2.2 3.3 5 3.3 8s-1.1 5.8-3.3 8c-2.2-2.2-3.3-5-3.3-8S9.8 6.2 12 4z"/></svg>',
+  pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3zM12 13v7"/></svg>',
+  pinFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7" fill="none"/></svg>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -89,6 +91,8 @@ export interface OverlayOptions {
   onClose: () => void;
   closeOnBackdrop?: boolean;
   trapFocus?: boolean;
+  /** 返回 true 表示本次 Esc 已处理（例如先退出当前选项），不关闭浮层 */
+  onEscape?: () => boolean;
 }
 
 export interface Overlay {
@@ -132,7 +136,7 @@ export function openOverlay(opts: OverlayOptions): Overlay {
     if (ev.key === "Escape") {
       ev.stopPropagation();
       ev.preventDefault();
-      close();
+      if (!opts.onEscape?.()) close();
       return;
     }
     if (ev.key !== "Tab" || opts.trapFocus === false) return;

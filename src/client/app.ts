@@ -6,12 +6,13 @@ import { KEYS, type Store } from "../core/store.ts";
 import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown } from "../core/transfer.ts";
 import { defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive } from "../core/prefs.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
+import { PLUGIN_VERSION_STRING } from "../core/version.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import { resolveLocale } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
 import {
-  ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findCopyButton, insertIntoComposer, readMessageText, type Composer,
+  ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findComposerGroup, findCopyButton, insertIntoComposer, readMessageText, type Composer,
 } from "./dom.ts";
 import { Panel, ALL_VIEW, DELETED_VIEW, openBackupDialog, openEditorDialog, quickStrip, type PanelHost } from "./views.ts";
 import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
@@ -125,7 +126,26 @@ export class App {
       if (composer && this.stripEl?.isConnected) this.positionStrip(composer.el as HTMLElement);
     };
     const onKeydown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape" && this.stripEl) this.hideQuickStrip();
+      if (!this.stripEl) return;
+      const composer = findComposer(this.doc);
+      const target = ev.target as Node | null;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.hideQuickStrip();
+        composer?.el.focus();
+        return;
+      }
+      if (composer && target && composer.el.contains(target) && !ev.shiftKey && (ev.key === "Tab" || ev.key === "ArrowDown")) {
+        const first = this.stripEl.querySelector<HTMLElement>(".pbx-compact-card, .pbx-quick-create");
+        if (!first) return;
+        ev.preventDefault();
+        first.focus();
+        return;
+      }
+      if (target && this.stripEl.contains(target) && ev.key === "ArrowUp") {
+        ev.preventDefault();
+        composer?.el.focus();
+      }
     };
     this.doc.addEventListener("focusin", onFocusIn);
     this.doc.addEventListener("focusout", onFocusOut);
@@ -144,22 +164,18 @@ export class App {
     if (!host) return;
     if (this.stripEl?.isConnected) return;
     const strip = quickStrip(host, (card) => { void this.insertCard(card, { keepFocus: true }); });
-    if (!strip.childElementCount) return;
     this.stripEl = strip;
     // 点击快捷区不抢焦点：mousedown 阻止默认行为即可
     strip.addEventListener("mousedown", (ev) => {
       if ((ev.target as HTMLElement).closest("button")) ev.preventDefault();
     });
-    this.doc.body.append(strip);
-    this.positionStrip(composer);
+    findComposerGroup(composer).insertAdjacentElement("afterend", strip);
   }
 
   private positionStrip(composer: HTMLElement): void {
     if (!this.stripEl) return;
-    const rect = composer.getBoundingClientRect();
-    this.stripEl.style.left = `${Math.max(8, rect.left)}px`;
-    this.stripEl.style.top = `${Math.min(rect.bottom + 8, window.innerHeight - 64)}px`;
-    this.stripEl.style.width = `${Math.min(rect.width, window.innerWidth - 16)}px`;
+    const anchor = findComposerGroup(composer);
+    if (this.stripEl.previousElementSibling !== anchor) anchor.insertAdjacentElement("afterend", this.stripEl);
   }
 
   private hideQuickStrip(): void {
@@ -213,6 +229,91 @@ export class App {
     else this.download(`promptbox-${new Date(snap.at).toISOString().slice(0, 10)}.json`, snap.json);
   }
 
+  /** 安全更新第一步：本地快照与 Markdown / JSON 文件都必须先发起备份。 */
+  private createUpdateBackup(): boolean {
+    const now = Date.now();
+    const content = this.snapshotContent();
+    const result = saveSnapshot(this.storage, content, now);
+    if (!result.saved) {
+      this.notify(this.t("toast.snapshotFail"));
+      return false;
+    }
+    const stamp = new Date(now).toISOString().replace(/[:.]/g, "-");
+    const base = `promptbox-backup-v${PLUGIN_VERSION_STRING}-${stamp}`;
+    this.download(`${base}.md`, content.md);
+    this.download(`${base}.json`, content.json);
+    let rec = loadBackupRecord(this.storage);
+    rec = recordExport(this.storage, rec, "md", now);
+    recordExport(this.storage, rec, "json", now);
+    return true;
+  }
+
+  /** 插件内安全更新：备份成功前不展示更新命令，避免绕过备份直接更新。 */
+  private openSafeUpdate(): void {
+    const t = this.t;
+    const overlay = openOverlay({ label: t("update.title"), onClose: () => this.panel?.view.render() });
+    const targetInput = el("input", {
+      class: "pbx-input", attrs: { type: "text", placeholder: t("update.targetPlaceholder"), "aria-label": t("update.target") },
+    }) as HTMLInputElement;
+    const status = el("div", { class: "pbx-sub", attrs: { role: "status" }, text: t("update.body") });
+    const commandArea = el("textarea", { class: "pbx-textarea", attrs: { rows: "4", readonly: true, "aria-label": t("update.command") } }) as HTMLTextAreaElement;
+    const copyButton = el("button", {
+      class: "pbx-btn", attrs: { type: "button" }, text: t("update.copy"),
+      on: {
+        click: async () => {
+          try {
+            await navigator.clipboard.writeText(commandArea.value);
+            this.notify(t("toast.copied"));
+          } catch {
+            this.notify(t("toast.copyFail"));
+          }
+        },
+      },
+    });
+    const commandWrap = el("div", { class: "pbx-field" }, [
+      el("label", { class: "pbx-label", text: t("update.ready") }),
+      commandArea,
+      el("div", { class: "pbx-row" }, [copyButton]),
+    ]);
+    commandWrap.hidden = true;
+    const continueButton = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("update.backupContinue") });
+    continueButton.addEventListener("click", () => {
+      const raw = targetInput.value.trim();
+      const tag = raw.startsWith("v") ? raw : `v${raw}`;
+      if (!/^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) {
+        status.textContent = t("update.invalidVersion");
+        targetInput.focus();
+        return;
+      }
+      continueButton.disabled = true;
+      if (!this.createUpdateBackup()) {
+        status.textContent = t("update.backupFailed");
+        continueButton.disabled = false;
+        return;
+      }
+      // 用字符串拼接而非模板字面量换行：构建脚本会逐行缩进，模板里的真实换行会混入多余空格
+      commandArea.value = "dsh plugin --profile web remove dsh-promptbox\n"
+        + "dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#" + tag;
+      commandWrap.hidden = false;
+      targetInput.readOnly = true;
+      status.textContent = t("update.backupDone");
+      copyButton.focus();
+    });
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      el("div", { class: "pbx-dialog-head", text: t("update.title") }),
+      el("div", { class: "pbx-dialog-body" }, [
+        el("p", { class: "pbx-sub", text: t("update.current", { version: PLUGIN_VERSION_STRING }) }),
+        el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("update.target") }), targetInput]),
+        status,
+        commandWrap,
+      ]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => overlay.close() } }),
+        continueButton,
+      ]),
+    ]));
+  }
+
   private openBackups(): void {
     openBackupDialog({
       t: this.t,
@@ -221,6 +322,7 @@ export class App {
       onBackupNow: () => this.backupNow(),
       onExportSnapshot: (id, kind) => this.exportSnapshot(id, kind),
       onDeleteSnapshot: (id) => { removeSnapshot(this.storage, id); },
+      onSafeUpdate: () => this.openSafeUpdate(),
       onClosed: () => this.panel?.view.render(),
     });
   }
@@ -245,7 +347,7 @@ export class App {
       attrs: { id: ENTRY_ID, type: "button", title: this.t("entry.tooltip"), "aria-label": this.t("aria.entry") },
       on: { click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); } },
       dataset: { promptboxRoot: "" },
-    }, [icon("bookmark"), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
+    }, [el("span", { class: "pbx-entry-icon", text: "💡", attrs: { "aria-hidden": "true" } }), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
     button.dataset.promptboxRoot = "";
 
     const anchor = this.doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]')
@@ -350,15 +452,17 @@ export class App {
     if (this.panel) return;
     this.hideQuickStrip(); // 面板与快捷条不重叠
     this.ensureActiveCategory();
+    let view: Panel | null = null;
     const overlay = openOverlay({
       label: this.t("panel.title"),
       onClose: () => { this.panel = null; },
+      onEscape: () => view?.handleEscape() ?? false,
     });
     const host = this.panelHost(overlay, () => this.panel?.view ?? null);
-    const view = new Panel(host);
+    view = new Panel(host);
     this.panel = { overlay, view };
     overlay.content(view.root);
-    setTimeout(() => view.focusSearch(), 0);
+    setTimeout(() => view?.focusSearch(), 0);
   }
 
   private rebuild(): void {
@@ -454,6 +558,8 @@ export class App {
         t: this.t,
         store: this.store,
         locale: this.locale,
+        ui: this.ui,
+        saveUI: () => saveUI(this.storage, this.ui),
         categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
         polish: (text) => this.polish(text),
         toast: (msg, opts) => this.notify(msg, opts),
@@ -476,6 +582,8 @@ export class App {
         t: this.t,
         store: this.store,
         locale: this.locale,
+        ui: this.ui,
+        saveUI: () => saveUI(this.storage, this.ui),
         categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
         polish: (value) => this.polish(value),
         toast: (msg, opts) => this.notify(msg, opts),

@@ -7,6 +7,8 @@ export interface Category {
   nameEn?: string;
   builtin?: BuiltinTab;
   order: number;
+  /** 置顶固定：钉在导航栏顶部，不参与排序 */
+  pinned?: boolean;
 }
 
 export interface Card {
@@ -32,6 +34,8 @@ export interface Card {
   lastUsedAt?: number;
   deletedAt?: number;
   sourceCardId?: string;
+  /** 置顶固定：钉在列表顶部，不参与使用频率排序 */
+  pinned?: boolean;
 }
 
 export interface State {
@@ -59,4 +63,6 @@ export interface UIPrefs {
   sortByCategory?: Record<string, "manual" | "usage">;
   /** 布局模式记忆：标准 / 窄紧凑 */
   layoutMode?: "standard" | "compact";
+  /** 徽标颜色自定义：tag/badge 名 → hex 色值（全局同名标签统一） */
+  tagColors?: Record<string, string>;
 }

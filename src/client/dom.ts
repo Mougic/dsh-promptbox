@@ -61,6 +61,14 @@ export function findEntryAnchor(doc: Document | null = typeof document === "unde
   return byText || null;
 }
 
+/** 快捷条锚点：输入框所在的完整控件组，快捷条插入其后，避免遮挡宿主按钮。 */
+export function findComposerGroup(composer: HTMLElement): HTMLElement {
+  const group = composer.parentElement?.closest<HTMLElement>(
+    '[data-testid*="composer" i], [class*="composer" i], [class*="chat-input" i], [class*="input-area" i]',
+  );
+  return group || composer.parentElement || composer;
+}
+
 export function composerText(composer: Composer): string {
   const el = composer.el as HTMLTextAreaElement;
   if (composer.kind === "textarea") return el.value || "";

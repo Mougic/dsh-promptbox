@@ -5,7 +5,7 @@ import type { Store } from "../core/store.ts";
 import type { Translate, Locale } from "./i18n.ts";
 import {
   categoryCount, favoriteCards, formatTime, markdownBlocks, matchRanges, previewText,
-  railCategories, recentlyDeleted, stepIndex, tagTaxonomy, visibleCards, type SortMode,
+  cleanTagLabel, railCategories, recentlyDeleted, tagTaxonomy, visibleCards, type SortMode,
 } from "./logic.ts";
 import { PLUGIN_VERSION_STRING } from "../core/version.ts";
 import { confirmDialog, el, icon, iconButton, openMenu, openOverlay, promptDialog, toast, type ToastOptions } from "./ui.ts";
@@ -67,18 +67,6 @@ export function markdownNode(text: string, query = ""): HTMLElement {
   return box;
 }
 
-const BADGE_ICONS: Array<[RegExp, any]> = [
-  [/通用|高频|预设|preset/i, "bookmark"],
-  [/深度|研究|分析/i, "search"],
-  [/更新|升级/i, "sparkle"],
-  [/✅|验收|核对/i, "check"],
-];
-
-function badgeIcon(name: string): HTMLElement {
-  const hit = BADGE_ICONS.find(([re]) => re.test(name));
-  return icon((hit ? hit[1] : "tag") as any);
-}
-
 export class Panel {
   readonly root: HTMLElement;
   private host: PanelHost;
@@ -89,7 +77,8 @@ export class Panel {
   private searchInput: HTMLInputElement;
   private railEl: HTMLElement;
   private listEl: HTMLElement;
-  private tagSelect: HTMLSelectElement;
+  private tagSelect: HTMLElement;
+  private tagMenu: HTMLElement | null = null;
   private footEl: HTMLElement;
   private bannerEl: HTMLElement;
   private titleEl: HTMLElement;
@@ -97,6 +86,7 @@ export class Panel {
   private dropLine: HTMLElement;
   private hoverCard: HTMLElement | null = null;
   private hoverTimer: number | null = null;
+  private hoverHideTimer: number | null = null;
   private pressTimer: number | null = null;
   private dragCardId: string | null = null;
   private suppressClickUntil = 0;
@@ -132,23 +122,20 @@ export class Panel {
     });
     this.dropLine = el("div", { class: "pbx-drop-line" });
     this.listEl = el("div", { class: "pbx-list", attrs: { role: "list" } });
-    this.tagSelect = el("select", {
-      class: "pbx-select pbx-select-tag",
-      attrs: { "aria-label": host.t("tag.filterAria") },
-      on: {
-        change: () => {
-          const v = this.tagSelect.value;
-          this.host.ui.tagFilter = v.startsWith("t:") ? v.slice(2) : "";
-          this.host.ui.badgeFilter = v.startsWith("b:") ? v.slice(2) : "";
-          this.host.saveUI();
-          this.render();
-        },
-      },
+    this.tagSelect = el("div", { class: "pbx-tag-filter" });
+    this.tagSelect.addEventListener("focusout", () => {
+      window.setTimeout(() => {
+        const active = document.activeElement;
+        if (this.tagMenu && (!active || !this.tagSelect.contains(active))) this.closeTagMenu();
+      }, 0);
     });
     this.titleEl = el("span", { class: "pbx-title", text: host.t("panel.title") });
     this.footEl = el("div", { class: "pbx-footer" });
     this.bannerEl = el("div", {});
     this.root = this.build();
+    this.root.addEventListener("click", (ev) => {
+      if (this.tagMenu && !this.tagSelect.contains(ev.target as Node)) this.closeTagMenu();
+    });
     this.render();
     // 能力：#17 面板拖拽缩放 → 临界宽度自动切紧凑（并记忆偏好）
     if (typeof ResizeObserver !== "undefined") {
@@ -177,6 +164,7 @@ export class Panel {
   private build(): HTMLElement {
     const t = this.host.t;
     const header = el("div", { class: "pbx-panel-header" }, [
+      el("span", { class: "pbx-title-icon", text: "💡", attrs: { "aria-hidden": "true" } }),
       this.titleEl,
       el("span", { class: "pbx-version", text: `v${PLUGIN_VERSION_STRING}` }),
       el("span", { class: "pbx-sub pbx-hide-compact", text: t("panel.subtitle") }),
@@ -223,7 +211,7 @@ export class Panel {
     const body = el("div", { class: "pbx-body" }, [this.railEl, main]);
     const panel = el("div", {
       class: this.compact ? "pbx-panel pbx-compact" : "pbx-panel",
-      attrs: { "data-promptbox-root": "" },
+      attrs: { "data-promptbox-root": "", tabindex: "-1" },
       on: { keydown: (ev: KeyboardEvent) => this.onKeydown(ev) },
     }, [header, this.bannerEl, toolbar, body]);
 
@@ -335,6 +323,15 @@ export class Panel {
       dataset: { catId: cat.id },
     }, [
       el("span", { class: "pbx-rail-label", text: this.host.locale === "en" && cat.nameEn ? cat.nameEn : cat.name }),
+      // #11 分类置顶固定小图标（数字左边）
+      el("span", {
+        class: `pbx-pin${cat.pinned ? " is-pinned" : ""}`,
+        attrs: { role: "button", tabindex: "0", title: cat.pinned ? this.host.t("pin.unpin") : this.host.t("pin.pin"), "aria-label": cat.pinned ? this.host.t("pin.unpin") : this.host.t("pin.pin") },
+        on: {
+          click: (ev: MouseEvent) => { ev.stopPropagation(); ev.preventDefault(); this.togglePinCategory(cat); },
+          keydown: (ev: KeyboardEvent) => { if (ev.key === "Enter" || ev.key === " ") { ev.stopPropagation(); ev.preventDefault(); this.togglePinCategory(cat); } },
+        },
+      }, [icon(cat.pinned ? "pinFilled" : "pin")]),
       el("span", { class: "pbx-count", text: String(categoryCount(stateOf(this.host), cat.id)) }),
     ]);
     // #3 导航右键：重命名 / 上移 / 下移 / 删除
@@ -348,7 +345,9 @@ export class Panel {
         { label: t("menu.moveUp"), onSelect: () => this.shiftCategory(cat, -1) },
         { label: t("menu.moveDown"), onSelect: () => this.shiftCategory(cat, 1) },
       ] as any[];
-      if (cat.builtin === "primary") {
+      // #4 仅「全部 / 快捷区 / 新导入」不可删除；预置分类与新增分类都可删
+      const deletable = cat.builtin !== "all" && cat.builtin !== "quick" && cat.builtin !== "import";
+      if (deletable) {
         items.push({ separator: true, label: "", onSelect: () => {} });
         items.push({ label: t("menu.delete"), danger: true, onSelect: () => void this.deleteCategory(cat) });
       }
@@ -376,26 +375,71 @@ export class Panel {
 
   private renderChips(): void {
     const { ui, t } = this.host;
-    const state = stateOf(this.host);
-    const current = ui.tagFilter ? `t:${ui.tagFilter}` : ui.badgeFilter ? `b:${ui.badgeFilter}` : "";
-    const children: HTMLElement[] = [el("option", { attrs: { value: "" }, text: t("tag.all") })];
-    // #4 三级：分类 optgroup → 预置小类 badge → 用户 tag（全局去重）
-    for (const group of tagTaxonomy(state)) {
-      const optgroup = el("optgroup", { attrs: { label: group.label } });
+    const selected = ui.tagFilter || ui.badgeFilter || t("tag.all");
+    const trigger = el("button", {
+      class: "pbx-select pbx-select-tag pbx-tag-trigger",
+      attrs: { type: "button", "aria-label": t("tag.filterAria"), "aria-haspopup": "true", "aria-expanded": "false" },
+      on: { click: () => this.tagMenu ? this.closeTagMenu() : this.openTagMenu() },
+    }, [el("span", { class: "pbx-tag-current", text: selected }), icon("chevronDown")]);
+    this.tagMenu = null;
+    this.tagSelect.replaceChildren(trigger);
+  }
+
+  private closeTagMenu(): void {
+    this.tagMenu?.remove();
+    this.tagMenu = null;
+    this.tagSelect.querySelector(".pbx-tag-trigger")?.setAttribute("aria-expanded", "false");
+  }
+
+  private applyTagFilter(value: string): void {
+    this.host.ui.tagFilter = value.startsWith("t:") ? value.slice(2) : "";
+    this.host.ui.badgeFilter = value.startsWith("b:") ? value.slice(2) : "";
+    this.closeTagMenu();
+    this.host.saveUI();
+    this.render();
+  }
+
+  private openTagMenu(): void {
+    const menu = el("div", { class: "pbx-tag-menu", attrs: { role: "group", "aria-label": this.host.t("tag.filterAria") } });
+    menu.append(el("button", {
+      class: "pbx-tag-option", attrs: { type: "button" }, text: this.host.t("tag.all"),
+      on: { click: () => this.applyTagFilter("") },
+    }));
+    const groups = tagTaxonomy(stateOf(this.host));
+    for (const group of groups) {
+      const children = el("div", { class: "pbx-tag-children" });
+      children.hidden = true;
+      const head = el("button", {
+        class: "pbx-tag-group", attrs: { type: "button", "aria-expanded": "false" },
+      }, [icon("chevronRight"), el("span", { text: group.label })]);
+      head.addEventListener("click", () => {
+        children.hidden = !children.hidden;
+        head.setAttribute("aria-expanded", String(!children.hidden));
+      });
       for (const badge of group.badges) {
-        optgroup.append(el("option", { attrs: { value: `b:${badge}` }, text: `${t("tag.badgeGroup")}：${badge}` }));
+        children.append(el("button", {
+          class: "pbx-tag-option", attrs: { type: "button" }, text: badge,
+          on: { click: () => this.applyTagFilter(`b:${badge}`) },
+        }));
       }
       for (const tag of group.tags) {
-        optgroup.append(el("option", { attrs: { value: `t:${tag}` }, text: `　${tag}` }));
+        children.append(el("button", {
+          class: "pbx-tag-option", attrs: { type: "button" }, text: tag,
+          on: { click: () => this.applyTagFilter(`t:${tag}`) },
+        }));
       }
-      children.push(optgroup);
+      menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
-    this.tagSelect.replaceChildren(...children);
-    this.tagSelect.value = current;
+    if (!groups.length) menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.empty") }));
+    this.tagSelect.append(menu);
+    this.tagMenu = menu;
+    this.tagSelect.querySelector(".pbx-tag-trigger")?.setAttribute("aria-expanded", "true");
   }
 
   private sortMode(categoryId: string): SortMode {
     if (categoryId === DELETED_VIEW) return "manual";
+    // #1 「全部」始终按使用频率降序
+    if (categoryId === ALL_VIEW) return "usage";
     return this.host.ui.sortByCategory?.[categoryId] || "usage";
   }
 
@@ -463,9 +507,12 @@ export class Panel {
 
     // #2 徽标独立成行：小字号 + 图标 + 文字
     const badges = el("div", { class: "pbx-badges" });
-    if (card.presetId) badges.append(this.badge(t("badge.preset"), "bookmark"));
-    if (card.presetHasUpdate) badges.append(this.badge(t("badge.update"), "sparkle", true));
-    for (const tag of (card.tags || []).slice(0, 4)) badges.append(this.badge(tag, "tag", false, () => this.filterByTag(tag)));
+    if (card.presetId) badges.append(this.badge(t("badge.preset")));
+    if (card.presetHasUpdate) badges.append(this.badge(t("badge.update"), true));
+    for (const badge of (card.badges || []).slice(0, 4)) badges.append(this.badge(badge, false, () => this.filterByBadge(cleanTagLabel(badge))));
+    for (const tag of (card.tags || []).filter((tag) => !(card.badges || []).includes(tag)).slice(0, 4)) {
+      badges.append(this.badge(tag, false, () => this.filterByTag(tag)));
+    }
     if (!badges.childElementCount) badges.remove();
 
     const titleRow = el("div", { class: "pbx-card-title" }, [
@@ -486,7 +533,7 @@ export class Panel {
         "aria-pressed": String(selected),
         draggable: "false",
       },
-      dataset: { cardId: card.id },
+      dataset: { cardId: card.id, index: String(index) },
       on: {
         click: (ev: MouseEvent) => this.onCardClick(ev, card, index),
         dblclick: (ev: MouseEvent) => { ev.preventDefault(); this.host.onEdit(card); },
@@ -500,6 +547,11 @@ export class Panel {
           ev.stopPropagation();
           this.toggleFavorite(card);
         }),
+        // #11 卡片置顶固定小图标（收藏五角星右边）
+        iconButton(card.pinned ? "pinFilled" : "pin", card.pinned ? t("pin.unpin") : t("pin.pin"), (ev) => {
+          ev.stopPropagation();
+          this.togglePinCard(card);
+        }),
         iconButton("more", t("aria.menu"), (ev) => {
           ev.stopPropagation();
           this.openCardMenu(ev.currentTarget as HTMLElement, card);
@@ -512,11 +564,19 @@ export class Panel {
     return row;
   }
 
-  private badge(text: string, iconName: any, strong = false, onClick?: () => void): HTMLElement {
+  private badge(text: string, strong = false, onClick?: () => void): HTMLElement {
+    const label = cleanTagLabel(text);
     const node = el("span", {
       class: `pbx-badge${strong ? " pbx-badge-new" : ""}`,
       attrs: onClick ? { role: "button", tabindex: "0", title: this.host.t("menu.filterTag") } : {},
-    }, [badgeIcon(text), el("span", { text })]);
+    }, [el("span", { text: label })]);
+    // #10 徽标自定义颜色（全局同名标签统一），未自定义则用默认样式
+    const custom = this.host.ui.tagColors?.[label];
+    if (custom && /^#[0-9a-fA-F]{6}$/.test(custom)) {
+      node.style.background = `${custom}22`;
+      node.style.borderColor = `${custom}66`;
+      node.style.color = custom;
+    }
     if (onClick) {
       node.addEventListener("click", (ev) => { ev.stopPropagation(); onClick(); });
       node.addEventListener("keydown", (ev: KeyboardEvent) => {
@@ -533,48 +593,75 @@ export class Panel {
     this.render();
   }
 
+  private filterByBadge(badge: string): void {
+    this.host.ui.badgeFilter = badge;
+    this.host.ui.tagFilter = "";
+    this.host.saveUI();
+    this.render();
+  }
+
   private bindHoverPreview(row: HTMLElement, card: Card): void {
+    // #5 预览浮层始终限制在面板矩形内，长文内部滚动，不超出插件页面
+    const place = (box: HTMLElement, x: number, y: number) => {
+      const rect = this.root.getBoundingClientRect();
+      box.style.maxWidth = `${Math.max(160, rect.width - 16)}px`;
+      box.style.maxHeight = `${Math.max(80, rect.height - 16)}px`;
+      const bw = box.offsetWidth || 360;
+      const bh = box.offsetHeight || 200;
+      const left = Math.min(Math.max(x + 12, rect.left + 8), Math.max(rect.left + 8, rect.right - bw - 8));
+      const top = Math.min(Math.max(y + 12, rect.top + 8), Math.max(rect.top + 8, rect.bottom - bh - 8));
+      box.style.left = `${left}px`;
+      box.style.top = `${top}px`;
+    };
+    const cancelHide = () => {
+      if (this.hoverHideTimer !== null) { window.clearTimeout(this.hoverHideTimer); this.hoverHideTimer = null; }
+    };
+    const scheduleHide = () => {
+      if (this.hoverTimer !== null) { window.clearTimeout(this.hoverTimer); this.hoverTimer = null; }
+      cancelHide();
+      this.hoverHideTimer = window.setTimeout(() => {
+        this.hoverHideTimer = null;
+        if (!this.hoverCard?.matches(":hover")) this.hideHoverPreview();
+      }, 140);
+    };
     const show = (ev: MouseEvent) => {
+      cancelHide();
       if (this.hoverTimer !== null) window.clearTimeout(this.hoverTimer);
-      const x = ev.clientX;
-      const y = ev.clientY;
+      let x = ev.clientX;
+      let y = ev.clientY;
       this.hoverTimer = window.setTimeout(() => {
         this.hideHoverPreview();
         const box = el("div", { class: "pbx-hover-preview", attrs: { "data-promptbox-root": "", role: "tooltip" } }, [
           el("div", { class: "pbx-hover-title", text: card.title }),
           markdownNode(String(card.prompt || "")),
         ]);
-        box.style.left = `${Math.min(x + 14, window.innerWidth - 340)}px`;
-        box.style.top = `${Math.min(y + 14, window.innerHeight - 120)}px`;
+        box.addEventListener("mouseenter", cancelHide);
+        box.addEventListener("mouseleave", scheduleHide);
+        box.style.visibility = "hidden";
         document.body.append(box);
+        place(box, x, y);
+        box.style.visibility = "";
         this.hoverCard = box;
       }, 350);
     };
     row.addEventListener("mouseenter", show);
-    row.addEventListener("mousemove", (ev) => {
-      if (this.hoverCard) {
-        this.hoverCard.style.left = `${Math.min((ev as MouseEvent).clientX + 14, window.innerWidth - 340)}px`;
-        this.hoverCard.style.top = `${Math.min((ev as MouseEvent).clientY + 14, window.innerHeight - 120)}px`;
-      }
-    });
-    const hide = () => {
-      if (this.hoverTimer !== null) { window.clearTimeout(this.hoverTimer); this.hoverTimer = null; }
-      this.hideHoverPreview();
-    };
-    row.addEventListener("mouseleave", hide);
-    row.addEventListener("blur", hide);
+    row.addEventListener("mouseleave", scheduleHide);
+    row.addEventListener("blur", () => this.hideHoverPreview());
   }
 
   private hideHoverPreview(): void {
+    if (this.hoverHideTimer !== null) { window.clearTimeout(this.hoverHideTimer); this.hoverHideTimer = null; }
     this.hoverCard?.remove();
     this.hoverCard = null;
   }
 
   private bindLongPressDrag(row: HTMLElement, card: Card): void {
+    let didDrag = false; // #8 区分「真的拖了」与「只是长按后松手」
     row.addEventListener("pointerdown", (ev) => {
       if (ev.button !== 0) return;
       if (this.selection.size) return; // 多选态禁用拖拽
       if ((ev.target as HTMLElement).closest("button, .pbx-badge, .pbx-link")) return;
+      didDrag = false;
       if (this.pressTimer !== null) window.clearTimeout(this.pressTimer);
       this.pressTimer = window.setTimeout(() => {
         this.pressTimer = null;
@@ -586,11 +673,18 @@ export class Panel {
     });
     const clear = () => {
       if (this.pressTimer !== null) { window.clearTimeout(this.pressTimer); this.pressTimer = null; }
+      // #8 长按但未拖动就松手：必须还原 draggable，否则后续点击被浏览器当拖拽、卡片点不中
+      if (!didDrag) {
+        row.removeAttribute("draggable");
+        row.classList.remove("is-dragging");
+        if (this.dragCardId === card.id) this.dragCardId = null;
+      }
     };
     row.addEventListener("pointerup", clear);
     row.addEventListener("pointerleave", clear);
     row.addEventListener("pointercancel", clear);
     row.addEventListener("dragstart", (ev) => {
+      didDrag = true;
       this.dragCardId = card.id;
       this.suppressClickUntil = Date.now() + 400; // 拖拽结束后的 click 不再触发填入
       row.classList.add("is-dragging");
@@ -603,6 +697,7 @@ export class Panel {
       this.dragCardId = null;
       this.dropLine.remove();
       this.listEl.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
+      didDrag = false;
     });
   }
 
@@ -687,7 +782,7 @@ export class Panel {
       this.listEl.append(el("div", { class: "pbx-card", attrs: { role: "listitem" } }, [
         el("div", { class: "pbx-card-main" }, [
           el("div", { class: "pbx-card-title" }, [el("span", { class: "pbx-card-name", text: card.title })]),
-          el("div", { class: "pbx-badges" }, [this.badge(origin, "folder")]),
+          el("div", { class: "pbx-badges" }, [this.badge(origin)]),
           el("div", { class: "pbx-card-preview" }, [
             el("span", { text: t("recentDeleted.deletedAt", { time: formatTime(card.deletedAt || 0, this.host.locale) }) }),
           ]),
@@ -735,26 +830,12 @@ export class Panel {
         attrs: { type: "button", title: t("sort.title"), "aria-label": t("sort.title") },
         on: { click: (ev: MouseEvent) => this.openSortMenu(ev.currentTarget as HTMLElement) },
       }, [icon("sort"), el("span", { class: "pbx-btn-label", text: this.sortMode(this.host.ui.activeCategoryId) === "manual" ? t("sort.manual") : t("sort.usage") })]),
+      // #2 AI Short 提示词社区：点击跳转浏览器
       el("button", {
         class: "pbx-btn",
-        attrs: { type: "button", title: t("header.import"), "aria-label": t("header.import") },
-        on: { click: () => this.host.onImport() },
-      }, [icon("upload"), el("span", { class: "pbx-btn-label", text: t("header.import") })]),
-      el("button", {
-        class: "pbx-btn",
-        attrs: { type: "button", title: t("header.export"), "aria-label": t("header.export"), "aria-haspopup": "menu" },
-        on: {
-          click: (ev: MouseEvent) => openMenu(ev.currentTarget as HTMLElement, [
-            { label: t("header.exportMd"), onSelect: () => this.host.onExport("md") },
-            { label: t("header.exportJson"), onSelect: () => this.host.onExport("json") },
-          ]),
-        },
-      }, [icon("download"), el("span", { class: "pbx-btn-label", text: t("header.export") })]),
-      el("button", {
-        class: "pbx-btn",
-        attrs: { type: "button", title: t("footer.insert"), "aria-label": t("footer.insert") },
-        on: { click: () => this.insertActive() },
-      }, [icon("arrowDown"), el("span", { class: "pbx-btn-label", text: t("footer.insert") })]),
+        attrs: { type: "button", title: "AI Short", "aria-label": "AI Short" },
+        on: { click: () => { window.open("https://www.aishort.top", "_blank", "noopener"); } },
+      }, [icon("globe"), el("span", { class: "pbx-btn-label", text: t("footer.community") })]),
       el("button", {
         class: "pbx-btn pbx-btn-primary",
         attrs: { type: "button", title: t("menu.new"), "aria-label": t("menu.new") },
@@ -776,13 +857,6 @@ export class Panel {
         },
       }));
     }
-  }
-
-  private insertActive(): void {
-    const cards = this.currentCards();
-    const card = cards[this.activeIndex >= 0 ? this.activeIndex : 0];
-    if (!card) return;
-    this.host.onInsert(card);
   }
 
   private openSortMenu(anchor: HTMLElement): void {
@@ -846,23 +920,81 @@ export class Panel {
     }
   }
 
-  private onKeydown(ev: KeyboardEvent): void {
-    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-      const cards = this.currentCards();
-      if (!cards.length) return;
-      ev.preventDefault();
-      const next = stepIndex(this.activeIndex, cards.length, ev.key === "ArrowDown" ? 1 : -1);
-      this.activeIndex = next;
+  private moveFocus(key: string): boolean {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || !this.root.contains(active)) return false;
+    if (active === this.root) {
+      this.searchInput.focus();
+      return true;
+    }
+    const isTextInput = active.matches("textarea, select") || (active.matches("input") && active !== this.searchInput);
+    if (isTextInput || (active === this.searchInput && (key === "ArrowLeft" || key === "ArrowRight"))) return false;
+    const origin = active.getBoundingClientRect();
+    const ox = origin.left + origin.width / 2;
+    const oy = origin.top + origin.height / 2;
+    const candidates = Array.from(this.root.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]',
+    )).filter((node) => node !== active && node.getClientRects().length > 0);
+    let best: HTMLElement | null = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const node of candidates) {
+      const rect = node.getBoundingClientRect();
+      const dx = rect.left + rect.width / 2 - ox;
+      const dy = rect.top + rect.height / 2 - oy;
+      const primary = key === "ArrowRight" ? dx : key === "ArrowLeft" ? -dx : key === "ArrowDown" ? dy : -dy;
+      if (primary <= 4) continue;
+      const cross = key === "ArrowRight" || key === "ArrowLeft" ? Math.abs(dy) : Math.abs(dx);
+      const score = primary + cross * 2;
+      if (score < bestScore) { best = node; bestScore = score; }
+    }
+    if (!best) return false;
+    best.focus();
+    best.scrollIntoView({ block: "nearest", inline: "nearest" });
+    return true;
+  }
+
+  /** Esc 先退出菜单 / 多选 / 当前焦点；没有活动选项时返回 false，由浮层关闭面板。 */
+  handleEscape(): boolean {
+    if (document.querySelector(".pbx-menu")) return true;
+    if (this.tagMenu) { this.closeTagMenu(); return true; }
+    this.hideHoverPreview();
+    if (this.selection.size) {
+      this.selection.clear();
       this.renderList();
-      this.listEl.querySelectorAll<HTMLElement>(".pbx-card")[next]?.focus();
+      this.renderFoot();
+      return true;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    if (this.activeIndex >= 0) {
+      this.activeIndex = -1;
+      this.renderList();
+      this.root.focus();
+      return true;
+    }
+    if (active && active !== this.root && this.root.contains(active)) {
+      active.blur();
+      this.root.focus();
+      return true;
+    }
+    return false;
+  }
+
+  private onKeydown(ev: KeyboardEvent): void {
+    if (ev.key.startsWith("Arrow") && this.moveFocus(ev.key)) {
+      ev.preventDefault();
       return;
     }
-    if (ev.key === "Escape") { this.hideHoverPreview(); this.selection.clear(); this.renderList(); this.renderFoot(); return; }
-    if ((ev.key === "Enter" || ev.key === " ") && this.activeIndex >= 0) {
-      const cards = this.currentCards();
-      if (cards[this.activeIndex]) {
-        ev.preventDefault();
-        this.host.onInsert(cards[this.activeIndex]);
+    if (ev.key === "Escape") {
+      if (this.handleEscape()) { ev.preventDefault(); ev.stopPropagation(); }
+      return;
+    }
+    if (ev.key === "Enter" || ev.key === " ") {
+      const active = document.activeElement as HTMLElement | null;
+      const row = active?.closest<HTMLElement>(".pbx-card");
+      if (active && row === active && this.root.contains(row)) {
+        const index = Number(row.dataset.index ?? this.activeIndex);
+        const card = this.currentCards()[index >= 0 ? index : this.activeIndex];
+        if (card) { ev.preventDefault(); this.host.onInsert(card); }
       }
     }
   }
@@ -876,6 +1008,21 @@ export class Panel {
     } catch (error) {
       this.host.toast(String((error as Error).message || error));
     }
+  }
+
+  // #11 置顶固定：卡片钉列表顶部，分类钉导航顶部；取消后恢复参与排序
+  private togglePinCard(card: Card): void {
+    card.pinned = !card.pinned;
+    this.host.store.save();
+    this.render();
+  }
+
+  private togglePinCategory(cat: Category): void {
+    const target = stateOf(this.host).categories.find((c) => c.id === cat.id);
+    if (!target) return;
+    target.pinned = !target.pinned;
+    this.host.store.save();
+    this.render();
   }
 
   private openCardMenu(anchor: HTMLElement, card: Card): void {
@@ -979,7 +1126,9 @@ export class Panel {
     const yes = await confirmDialog(t("cat.delete"), t("cat.delete.confirm", { name: cat.name, count }), t("cat.delete"), t("edit.cancel"));
     if (!yes) return;
     try {
-      this.host.store.removePresetCategory(cat.id);
+      // 预置分类走 removePresetCategory（升级不复活）；用户自建分类走 removeCategory
+      if (cat.builtin === "primary") this.host.store.removePresetCategory(cat.id);
+      else this.host.store.removeCategory(cat.id);
       this.host.ui.activeCategoryId = ALL_VIEW;
       this.host.saveUI();
       this.render();
@@ -1025,13 +1174,26 @@ export class Panel {
 
 // ---------- #12 输入区快捷卡片条（与主面板共用同一份数据/卡片结构，仅 compact） ----------
 export function compactCard(host: PanelHost, card: Card, onInsert: (card: Card) => void): HTMLElement {
+  const labels = [...(card.badges || []), ...(card.tags || [])]
+    .map((v) => cleanTagLabel(v))
+    .filter((v, i, all) => v && all.indexOf(v) === i)
+    .slice(0, 2);
   const node = el("button", {
     class: "pbx-compact-card",
     attrs: { type: "button", title: card.title, "aria-label": host.t("aria.card", { title: card.title }) },
     on: { click: (ev: MouseEvent) => { ev.preventDefault(); onInsert(card); } },
   }, [
     el("span", { class: "pbx-compact-title", text: card.title }),
-    el("span", { class: "pbx-compact-sub", text: previewText(card.prompt, 60) }),
+    el("span", { class: "pbx-compact-badges" }, labels.map((label) => {
+      const badge = el("span", { class: "pbx-compact-badge", text: label });
+      const color = host.ui.tagColors?.[label];
+      if (color && /^#[0-9a-fA-F]{6}$/.test(color)) {
+        badge.style.color = color;
+        badge.style.borderColor = `${color}66`;
+        badge.style.background = `${color}22`;
+      }
+      return badge;
+    })),
   ]);
   node.addEventListener("contextmenu", (ev) => {
     ev.preventDefault();
@@ -1045,11 +1207,39 @@ export function compactCard(host: PanelHost, card: Card, onInsert: (card: Card) 
 
 export function quickStrip(host: PanelHost, onInsert: (card: Card) => void): HTMLElement {
   const state = stateOf(host);
-  const catId = host.ui.activeCategoryId && host.ui.activeCategoryId !== DELETED_VIEW ? host.ui.activeCategoryId : ALL_VIEW;
-  const cards = visibleCards(state, { categoryId: catId, query: "", tag: "", badge: "" }, "usage").slice(0, 24);
-  const strip = el("div", { class: "pbx-quickstrip", attrs: { "data-promptbox-root": "", role: "list" } });
-  if (!cards.length) return strip;
-  for (const card of cards) strip.append(compactCard(host, card, onInsert));
+  const cards = visibleCards(state, { categoryId: "cat_quick", query: "", tag: "", badge: "" }, "usage").slice(0, 24);
+  const strip = el("div", { class: "pbx-quickstrip", attrs: { "data-promptbox-root": "" } });
+  const viewport = el("div", { class: "pbx-quick-viewport", attrs: { role: "list" } });
+  for (const card of cards) viewport.append(compactCard(host, card, onInsert));
+  const scroll = (direction: number) => viewport.scrollBy({ left: direction * Math.max(160, viewport.clientWidth * 0.7), behavior: "smooth" });
+  const previous = el("button", {
+    class: "pbx-icon-btn pbx-quick-arrow", attrs: { type: "button", title: host.t("quick.previous"), "aria-label": host.t("quick.previous") },
+    on: { click: () => scroll(-1) },
+  }, [icon("chevronRight")]);
+  const next = el("button", {
+    class: "pbx-icon-btn pbx-quick-arrow", attrs: { type: "button", title: host.t("quick.next"), "aria-label": host.t("quick.next") },
+    on: { click: () => scroll(1) },
+  }, [icon("chevronRight")]);
+  const create = el("button", {
+    class: "pbx-btn pbx-quick-create", attrs: { type: "button", title: host.t("menu.new") },
+    on: { click: () => host.onEdit(null) },
+  }, [icon("plus"), el("span", { text: host.t("quick.create") })]);
+  viewport.addEventListener("wheel", (ev) => {
+    if (!ev.deltaY) return;
+    ev.preventDefault();
+    viewport.scrollLeft += ev.deltaY;
+  }, { passive: false });
+  strip.addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+    const options = Array.from(strip.querySelectorAll<HTMLElement>(".pbx-compact-card, .pbx-quick-create"));
+    const current = options.indexOf(document.activeElement as HTMLElement);
+    if (current < 0 || !options.length) return;
+    ev.preventDefault();
+    const nextIndex = (current + (ev.key === "ArrowRight" ? 1 : -1) + options.length) % options.length;
+    options[nextIndex].focus();
+    options[nextIndex].scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  strip.append(previous, viewport, next, create);
   return strip;
 }
 
@@ -1064,6 +1254,8 @@ export interface EditorHost {
   t: Translate;
   store: Store;
   locale: Locale;
+  ui: UIPrefs;
+  saveUI(): void;
   categories(): Category[];
   polish(text: string): Promise<{ text: string; via: string } | null>;
   toast(msg: string, opts?: ToastOptions): void;
@@ -1106,6 +1298,86 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     }
   });
 
+  const colorRows = el("div", { class: "pbx-tag-colors" });
+  const colorPanel = el("div", { class: "pbx-color-panel" });
+  colorPanel.hidden = true;
+  let colorTag = "";
+  let colorOriginal: string | undefined;
+
+  const saveTagColor = (tag: string, color?: string) => {
+    const colors = host.ui.tagColors || (host.ui.tagColors = {});
+    if (color) colors[tag] = color;
+    else delete colors[tag];
+    host.saveUI();
+    renderColorRows();
+    onDone();
+  };
+  const closeColorPanel = (restore: boolean) => {
+    if (restore && colorTag) saveTagColor(colorTag, colorOriginal);
+    colorTag = "";
+    colorOriginal = undefined;
+    colorPanel.hidden = true;
+    colorPanel.replaceChildren();
+  };
+  const renderColorRows = () => {
+    const editedTags = tagInput.value.split(/[,，]/).map((s) => cleanTagLabel(s)).filter(Boolean);
+    const tags = [...(options.card?.badges || []), ...editedTags]
+      .map((v) => cleanTagLabel(v))
+      .filter((v, i, all) => v && all.indexOf(v) === i);
+    colorRows.replaceChildren();
+    if (!tags.length) {
+      colorRows.append(el("span", { class: "pbx-sub", text: t("color.hint") }));
+      return;
+    }
+    for (const tag of tags) {
+      const custom = host.ui.tagColors?.[tag];
+      const swatch = el("span", { class: "pbx-color-swatch" });
+      if (custom) swatch.style.background = custom;
+      colorRows.append(el("button", {
+        class: "pbx-tag-color-chip", attrs: { type: "button", title: t("color.edit", { tag }) },
+        on: { click: () => showColorPanel(tag) },
+      }, [swatch, el("span", { text: tag })]));
+    }
+  };
+  const showColorPanel = (tag: string) => {
+    colorTag = tag;
+    colorOriginal = host.ui.tagColors?.[tag];
+    const colorInput = el("input", { class: "pbx-color-native", attrs: { type: "color", value: colorOriginal || "#0071E3", "aria-label": t("color.picker") } }) as HTMLInputElement;
+    const hexInput = el("input", { class: "pbx-input pbx-color-hex", attrs: { type: "text", placeholder: "#0071E3", "aria-label": t("color.hex") } }) as HTMLInputElement;
+    hexInput.value = colorOriginal || "";
+    const error = el("div", { class: "pbx-error" });
+    const apply = (value?: string) => {
+      if (value && !/^#[0-9a-fA-F]{6}$/.test(value)) { error.textContent = t("color.invalid"); return; }
+      error.textContent = "";
+      saveTagColor(tag, value);
+      if (value) { colorInput.value = value; hexInput.value = value; }
+    };
+    colorInput.addEventListener("input", () => apply(colorInput.value.toUpperCase()));
+    hexInput.addEventListener("change", () => apply(hexInput.value.trim().toUpperCase()));
+    hexInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); apply(hexInput.value.trim().toUpperCase()); }
+    });
+    const presets = el("div", { class: "pbx-color-presets" }, ["#0071E3", "#5E5CE6", "#AF52DE", "#FF375F", "#FF9F0A", "#28C76F", "#64D2FF", "#8E8E93"].map((color) =>
+      el("button", {
+        class: "pbx-color-preset", attrs: { type: "button", title: color, "aria-label": color, style: `background:${color}` },
+        on: { click: () => apply(color) },
+      })));
+    colorPanel.replaceChildren(
+      el("div", { class: "pbx-row" }, [el("strong", { text: tag }), el("span", { class: "pbx-grow" }), colorInput, hexInput]),
+      presets,
+      error,
+      el("div", { class: "pbx-row" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("color.default"), on: { click: () => { apply(); closeColorPanel(false); } } }),
+        el("span", { class: "pbx-grow" }),
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => closeColorPanel(true) } }),
+        el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("color.done"), on: { click: () => closeColorPanel(false) } }),
+      ]),
+    );
+    colorPanel.hidden = false;
+  };
+  tagInput.addEventListener("input", () => { closeColorPanel(false); renderColorRows(); });
+  renderColorRows();
+
   const saveBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("edit.save") });
   saveBtn.addEventListener("click", () => {
     const title = titleInput.value.trim();
@@ -1136,6 +1408,7 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
       el("div", { class: "pbx-field", attrs: { style: "flex:1" } }, [el("label", { class: "pbx-label", text: t("edit.field.category") }), categorySelect]),
       el("div", { class: "pbx-field", attrs: { style: "flex:1" } }, [el("label", { class: "pbx-label", text: t("edit.field.tags") }), tagInput]),
     ]),
+    el("div", { class: "pbx-field" }, [colorRows, colorPanel]),
     el("div", { class: "pbx-field" }, [
       el("div", { class: "pbx-row" }, [el("label", { class: "pbx-label", text: t("edit.field.prompt") }), el("span", { class: "pbx-grow" }), polishBtn]),
       promptArea,
@@ -1178,6 +1451,7 @@ export interface BackupDialogHost {
   onBackupNow(): void;
   onExportSnapshot(id: string, kind: "md" | "json"): void;
   onDeleteSnapshot(id: string): void;
+  onSafeUpdate(): void;
   onClosed(): void;
 }
 
@@ -1225,7 +1499,8 @@ export function openBackupDialog(host: BackupDialogHost): void {
     ]),
     el("div", { class: "pbx-dialog-foot" }, [
       el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("backup.now"), on: { click: () => { host.onBackupNow(); render(); } } }),
-      el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("header.close"), on: { click: () => overlay.close() } }),
+      el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("update.entry"), on: { click: () => { overlay.close(); host.onSafeUpdate(); } } }),
+      el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("header.close"), on: { click: () => overlay.close() } }),
     ]),
   ]));
 }

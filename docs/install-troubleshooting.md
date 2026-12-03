@@ -169,7 +169,7 @@ grep -o 'id: "[^"]*"' lib/client.js        # 应该是 id: "dsh-promptbox"
 
 ```bash
 # Git 安装（带 tag 锁定版本）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.3.1
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.4.0
 
 # 验证配置层生效
 dsh --profile web --dump-config

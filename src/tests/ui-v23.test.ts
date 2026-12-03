@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store, KEYS, normalizeCategories, BUILTIN_IDS } from "../core/store.ts";
-import { tagTaxonomy, markdownBlocks, matchRanges, sortCards, visibleCards } from "../client/logic.ts";
+import { cleanTagLabel, tagTaxonomy, markdownBlocks, matchRanges, railCategories, sortCards, visibleCards } from "../client/logic.ts";
 
 function memStorage() {
   const data = new Map<string, string>();
@@ -102,6 +102,44 @@ test("sortCards：usage 降序、manual 按 order；reorder 后持久化", () =>
     .sort((x, y) => x.order - y.order)
     .map((x) => x.title);
   assert.deepEqual(order, ["C", "A", "B"]);
+});
+
+test("固定卡片与分类：固定项不参与使用频率排序，取消后恢复", () => {
+  const cards: any[] = [
+    { id: "a", order: 1, usageCount: 1 },
+    { id: "b", order: 2, usageCount: 1, pinned: true },
+    { id: "c", order: 3, usageCount: 50 },
+  ];
+  assert.deepEqual(sortCards(cards, "usage").map((c) => c.id), ["b", "c", "a"]);
+  cards[1].pinned = false;
+  assert.deepEqual(sortCards(cards, "usage").map((c) => c.id), ["c", "a", "b"]);
+
+  const state: any = baseState();
+  state.categories.push(
+    { id: "cat_a", name: "甲", order: 10 },
+    { id: "cat_b", name: "乙", order: 20, pinned: true },
+  );
+  assert.deepEqual(railCategories(state).slice(0, 3).map((c) => c.id), ["cat_all", "cat_b", "cat_quick"]);
+  state.categories.find((c: any) => c.id === "cat_b").pinned = false;
+  assert.equal(railCategories(state)[1].id, "cat_quick");
+});
+
+test("cleanTagLabel：去掉预置徽标的 emoji / 符号前缀", () => {
+  assert.equal(cleanTagLabel("📖 通用"), "通用");
+  assert.equal(cleanTagLabel("⚖ 通用"), "通用");
+  assert.equal(cleanTagLabel("🧠 高频"), "高频");
+  assert.equal(cleanTagLabel("深度研究"), "深度研究");
+});
+
+test("tagTaxonomy：徽标去符号后仍全局不重复", () => {
+  const state: any = baseState();
+  state.cards.push(
+    { id: "x1", categoryId: state.categories[0].id, title: "a", prompt: "p", badges: ["📖 通用"], tags: [], order: 1 },
+    { id: "x2", categoryId: state.categories[0].id, title: "b", prompt: "p", badges: ["通用"], tags: [], order: 2 },
+  );
+  const badges = tagTaxonomy(state).flatMap((g) => g.badges);
+  assert.equal(badges.filter((b) => b === "通用").length, 1);
+  assert.ok(!badges.some((b) => /📖|⚖|🧠/u.test(b)));
 });
 
 // #2/#18 列表按分类过滤且命中关键词

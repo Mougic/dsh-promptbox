@@ -12,21 +12,27 @@ export interface View {
 export type SortMode = "manual" | "usage";
 
 export function sortCards(cards: Card[], mode: SortMode = "usage"): Card[] {
-  const list = [...cards];
-  if (mode === "manual") return list.sort((a, b) => a.order - b.order);
-  return list.sort(
+  // 置顶卡片始终排在最前（pin 内部按 order），其余按排序策略
+  const pinned = cards.filter((c) => c.pinned).sort((a, b) => a.order - b.order);
+  const rest = cards.filter((c) => !c.pinned);
+  if (mode === "manual") rest.sort((a, b) => a.order - b.order);
+  else rest.sort(
     (a, b) =>
       (b.usageCount || 0) - (a.usageCount || 0) ||
       (b.lastUsedAt || 0) - (a.lastUsedAt || 0) ||
       a.order - b.order,
   );
+  return [...pinned, ...rest];
 }
 
 /** 侧栏可见分类：内置 Tab 在前，用户/预置分类按 order 递增，虚拟 Tab「全部」始终可用 */
 export function railCategories(state: State): Category[] {
   return [...state.categories].sort((a, b) => {
+    // 全部固定最前；pin 的分类钉在「全部」之后、其余之前
     if (a.builtin === "all") return -1;
     if (b.builtin === "all") return 1;
+    const pinDiff = Number(!!b.pinned) - Number(!!a.pinned);
+    if (pinDiff) return pinDiff;
     return a.order - b.order;
   });
 }
@@ -47,7 +53,7 @@ export function visibleCards(state: State, view: View, sort: SortMode = "usage")
   const kw = view.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const filtered = base.filter((c) => {
     if (view.tag && !(c.tags || []).includes(view.tag)) return false;
-    if (view.badge && !(c.badges || []).includes(view.badge)) return false;
+    if (view.badge && !(c.badges || []).some((b) => cleanTagLabel(b) === view.badge)) return false;
     if (!kw.length) return true;
     return kw.every(
       (k) =>
@@ -109,6 +115,13 @@ export function formatTime(ts: number, locale: "zh" | "en"): string {
 }
 
 // ---------- 三级标签索引：分类（一级）→ 预置小类 badge（二级）→ 用户 tag（三级） ----------
+/** 徽标只显示文字：去掉预置数据里带的 emoji / 符号前缀 */
+export function cleanTagLabel(label: string): string {
+  return String(label || "")
+    .replace(/^[\p{Extended_Pictographic}\p{So}\p{Sk}\uFE0F\u200D\s]+/u, "")
+    .trim();
+}
+
 export interface TagGroup {
   categoryId: string;
   label: string;
@@ -127,8 +140,9 @@ export function tagTaxonomy(state: State): TagGroup[] {
   for (const c of activeCards(state)) {
     const g = groups.get(c.categoryId);
     if (!g) continue;
-    for (const b of c.badges || []) {
-      if (seenBadge.has(b)) continue;
+    for (const raw of c.badges || []) {
+      const b = cleanTagLabel(raw);
+      if (!b || seenBadge.has(b)) continue;
       seenBadge.add(b);
       g.badges.push(b);
     }
