@@ -23,7 +23,7 @@ export interface PanelHost {
   saveUI(): void;
   onClose(): void;
   onInsert(card: Card): void;
-  onExport(kind: "md" | "json"): void;
+  onExport(kind: "md" | "json" | "mail"): void;
   onExportCards?(cards: Card[], kind: "md" | "json"): void;
   onImport(): void;
   onBackupView(): void;
@@ -189,6 +189,7 @@ export class Panel {
             openMenu(anchor, [
               { label: t("header.exportMd"), onSelect: () => this.host.onExport("md") },
               { label: t("header.exportJson"), onSelect: () => this.host.onExport("json") },
+              { label: t("header.exportMail"), onSelect: () => this.host.onExport("mail") },
             ]);
           },
         },
@@ -1221,9 +1222,10 @@ export function quickStrip(host: PanelHost, onInsert: (card: Card) => void): HTM
     on: { click: () => scroll(1) },
   }, [icon("chevronRight")]);
   const create = el("button", {
-    class: "pbx-btn pbx-quick-create", attrs: { type: "button", title: host.t("menu.new") },
+    class: "pbx-icon-btn pbx-quick-create",
+    attrs: { type: "button", title: host.t("quick.create"), "aria-label": host.t("quick.create") },
     on: { click: () => host.onEdit(null) },
-  }, [icon("plus"), el("span", { text: host.t("quick.create") })]);
+  }, [icon("plus")]);
   viewport.addEventListener("wheel", (ev) => {
     if (!ev.deltaY) return;
     ev.preventDefault();

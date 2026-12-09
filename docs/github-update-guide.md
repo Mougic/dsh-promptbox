@@ -104,7 +104,7 @@ git push origin main
 dsh plugin --profile web remove dsh-promptbox
 
 # 2. 重新安装（用 tag 锁定版本，避免拉到不完整的 HEAD）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.4.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.5.0
 
 # 3. 完全退出 DSH 再启动（改了 package.json / patch 层必须重启）
 dsh --profile web

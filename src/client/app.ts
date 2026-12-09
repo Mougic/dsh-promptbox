@@ -8,6 +8,7 @@ import { defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupR
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { PLUGIN_VERSION_STRING } from "../core/version.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
+import { MAIL_PATH, isEmail, type SmtpSettings } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import { resolveLocale } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
@@ -19,6 +20,7 @@ import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "
 
 const ENTRY_ID = "promptbox-entry";
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const SMTP_KEY = "dsh.prompt-Box.smtp.v1";
 
 interface Mount {
   dispose(): void;
@@ -116,6 +118,7 @@ export class App {
       window.setTimeout(() => {
         const active = document.activeElement as Node | null;
         if (active && this.stripEl?.contains(active)) return;
+        if (active && this.entry?.contains(active)) return;
         const composer = findComposer(this.doc);
         if (composer && composer.el.contains(active)) return;
         this.hideQuickStrip();
@@ -162,7 +165,7 @@ export class App {
   private showQuickStrip(composer: HTMLElement): void {
     const host = this.stripHost();
     if (!host) return;
-    if (this.stripEl?.isConnected) return;
+    if (this.stripEl?.isConnected) { this.syncStripMetrics(composer); return; }
     const strip = quickStrip(host, (card) => { void this.insertCard(card, { keepFocus: true }); });
     this.stripEl = strip;
     // 点击快捷区不抢焦点：mousedown 阻止默认行为即可
@@ -170,12 +173,26 @@ export class App {
       if ((ev.target as HTMLElement).closest("button")) ev.preventDefault();
     });
     findComposerGroup(composer).insertAdjacentElement("afterend", strip);
+    this.syncStripMetrics(composer);
+  }
+
+  /** 快捷条宽度与主输入框一致，居中跟随；高度在样式里压缩。 */
+  private syncStripMetrics(composer: HTMLElement): void {
+    if (!this.stripEl) return;
+    const own = composer.getBoundingClientRect().width;
+    const parent = composer.parentElement?.getBoundingClientRect().width ?? 0;
+    // 输入框外框（含内边距）通常等于父容器；父容器明显更宽时退回输入框宽度，避免又拉满整窗
+    const width = parent > 0 && parent <= own * 1.25 ? parent : own;
+    if (width > 0) this.stripEl.style.width = `${Math.round(width)}px`;
+    this.stripEl.style.marginLeft = "auto";
+    this.stripEl.style.marginRight = "auto";
   }
 
   private positionStrip(composer: HTMLElement): void {
     if (!this.stripEl) return;
     const anchor = findComposerGroup(composer);
     if (this.stripEl.previousElementSibling !== anchor) anchor.insertAdjacentElement("afterend", this.stripEl);
+    this.syncStripMetrics(composer);
   }
 
   private hideQuickStrip(): void {
@@ -345,7 +362,11 @@ export class App {
     const button = el("button", {
       class: "pbx-entry",
       attrs: { id: ENTRY_ID, type: "button", title: this.t("entry.tooltip"), "aria-label": this.t("aria.entry") },
-      on: { click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); } },
+      on: {
+        // 不抢输入框焦点：避免快捷条先因 focusout 消失而吞掉第一次点击
+        mousedown: (ev: MouseEvent) => { ev.preventDefault(); },
+        click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); },
+      },
       dataset: { promptboxRoot: "" },
     }, [el("span", { class: "pbx-entry-icon", text: "💡", attrs: { "aria-hidden": "true" } }), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
     button.dataset.promptboxRoot = "";
@@ -617,7 +638,11 @@ export class App {
   }
 
   // ---------- 导入导出 ----------
-  private exportFlow(kind: "md" | "json"): void {
+  private exportFlow(kind: "md" | "json" | "mail"): void {
+    if (kind === "mail") {
+      this.openMailDialog();
+      return;
+    }
     const state = this.store.state;
     const rec = loadBackupRecord(this.storage);
     if (kind === "md") {
@@ -635,6 +660,141 @@ export class App {
     if (kind === "md") this.download(mdFilename(), exportMarkdown(pseudo as any));
     else this.download(`promptbox-selected-${new Date().toISOString().slice(0, 10)}.json`, exportJson(pseudo as any, []));
     this.notify(this.t("toast.exported"));
+  }
+
+  /** 发送邮箱：先在本机校验并打包 md+json，再交给 host 侧 SMTP 发送。 */
+  private openMailDialog(): void {
+    const t = this.t;
+    const overlay = openOverlay({ label: t("mail.title"), onClose: () => this.panel?.view.render() });
+    const saved = this.loadSmtp();
+    const toInput = el("input", { class: "pbx-input", attrs: { type: "email", placeholder: t("mail.toPlaceholder"), "aria-label": t("mail.to") } }) as HTMLInputElement;
+    const hostInput = el("input", { class: "pbx-input", attrs: { type: "text", placeholder: "smtp.example.com", "aria-label": t("mail.smtpHost") } }) as HTMLInputElement;
+    const portInput = el("input", { class: "pbx-input", attrs: { type: "number", placeholder: "465", "aria-label": t("mail.smtpPort") } }) as HTMLInputElement;
+    const userInput = el("input", { class: "pbx-input", attrs: { type: "email", placeholder: t("mail.smtpUser"), "aria-label": t("mail.smtpUser") } }) as HTMLInputElement;
+    const passInput = el("input", { class: "pbx-input", attrs: { type: "password", placeholder: t("mail.smtpPass"), "aria-label": t("mail.smtpPass") } }) as HTMLInputElement;
+    const secureInput = el("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
+    const rememberInput = el("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
+    if (saved) {
+      toInput.value = saved.to || "";
+      hostInput.value = saved.host || "";
+      portInput.value = saved.port ? String(saved.port) : "";
+      userInput.value = saved.user || "";
+      passInput.value = saved.pass || "";
+      secureInput.checked = saved.secure !== false;
+      rememberInput.checked = true;
+    } else {
+      portInput.value = "465";
+      secureInput.checked = true;
+    }
+    const status = el("div", { class: "pbx-error", attrs: { role: "status" } });
+    const sendBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("mail.send") });
+
+    const field = (label: string, control: HTMLElement) => el("div", { class: "pbx-field" }, [
+      el("label", { class: "pbx-label", text: label }), control,
+    ]);
+    const row = (label: string, control: HTMLElement) => el("label", { class: "pbx-row pbx-check" }, [control, el("span", { text: label })]);
+
+    sendBtn.addEventListener("click", async () => {
+      const to = toInput.value.trim();
+      if (!isEmail(to)) {
+        status.textContent = t("mail.badTo");
+        toInput.focus();
+        return;
+      }
+      const smtp = {
+        host: hostInput.value.trim(),
+        port: Number(portInput.value),
+        secure: secureInput.checked,
+        user: userInput.value.trim(),
+        pass: passInput.value,
+      };
+      if (!smtp.host || !smtp.user || !smtp.pass || !Number.isInteger(smtp.port)) {
+        status.textContent = t("mail.badSmtp");
+        return;
+      }
+      sendBtn.disabled = true;
+      status.textContent = t("mail.sending");
+      const content = this.snapshotContent();
+      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+      try {
+        const res = await fetch(MAIL_PATH, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            to,
+            subject: `PromptBox 备份 ${stamp}`,
+            text: t("mail.body", { version: PLUGIN_VERSION_STRING }),
+            attachments: [
+              { filename: `promptbox-${stamp}.md`, content: bytesToBase64(content.md) },
+              { filename: `promptbox-${stamp}.json`, content: bytesToBase64(content.json) },
+            ],
+            smtp,
+          }),
+        });
+        if (res.ok) {
+          if (rememberInput.checked) this.saveSmtp({ to, ...smtp });
+          else this.clearSmtp();
+          let rec = loadBackupRecord(this.storage);
+          rec = recordExport(this.storage, rec, "md");
+          recordExport(this.storage, rec, "json");
+          this.notify(t("mail.sent", { to }));
+          overlay.close();
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        status.textContent = mailErrorMessage(t, res.status, data?.code);
+      } catch {
+        status.textContent = t("mail.network");
+      } finally {
+        sendBtn.disabled = false;
+      }
+    });
+
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      el("div", { class: "pbx-dialog-head", text: t("mail.title") }),
+      el("div", { class: "pbx-dialog-body" }, [
+        el("p", { class: "pbx-sub", text: t("mail.hint") }),
+        field(t("mail.to"), toInput),
+        el("div", { class: "pbx-row pbx-mail-grid" }, [
+          field(t("mail.smtpHost"), hostInput),
+          field(t("mail.smtpPort"), portInput),
+        ]),
+        field(t("mail.smtpUser"), userInput),
+        field(t("mail.smtpPass"), passInput),
+        row(t("mail.secure"), secureInput),
+        row(t("mail.remember"), rememberInput),
+        status,
+      ]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => overlay.close() } }),
+        sendBtn,
+      ]),
+    ]));
+  }
+
+  private loadSmtp(): (SmtpSettings & { to?: string }) | null {
+    try {
+      const raw = this.storage.getItem(SMTP_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveSmtp(value: SmtpSettings & { to?: string }): void {
+    try {
+      this.storage.setItem(SMTP_KEY, JSON.stringify(value));
+    } catch {
+      /* 存储已满时忽略，不影响本次发送 */
+    }
+  }
+
+  private clearSmtp(): void {
+    try {
+      this.storage.removeItem(SMTP_KEY);
+    } catch {
+      /* ignore */
+    }
   }
 
   private download(filename: string, content: string): void {    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
@@ -704,4 +864,24 @@ export class App {
 // 供 index.ts 使用的便捷入口
 export function createApp(ctx: any): App {
   return new App(ctx);
+}
+
+/** UTF-8 文本 → base64（分块，避免大备份触发参数上限） */
+export function bytesToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/** 把 host 返回的固定错误码翻译成可读提示 */
+export function mailErrorMessage(t: Translate, status: number, code?: string): string {
+  if (code === "MAIL_UNAVAILABLE") return t("mail.unavailable");
+  if (code === "SEND_FAILED") return t("mail.failed");
+  if (code === "BODY_TOO_LARGE") return t("mail.tooLarge");
+  if (status === 400) return t("mail.badSmtp");
+  return t("mail.failed");
 }

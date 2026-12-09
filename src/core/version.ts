@@ -3,4 +3,4 @@
 // src/tests/version.test.ts 会校验主版本号与 package.json 一致；发版时两处一起改。
 export const PLUGIN_VERSION = 2;
 /** 完整语义化版本：面板展示、升级提示统一用这一个值 */
-export const PLUGIN_VERSION_STRING = "2.4.0";
+export const PLUGIN_VERSION_STRING = "2.5.0";

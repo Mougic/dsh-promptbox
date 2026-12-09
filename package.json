@@ -1,6 +1,6 @@
 {
   "name": "dsh-promptbox",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "PromptBox（提示词盒子）— DeepSeek Harness (DSH) Web 客户端插件：提示词库、快捷收藏、导入导出",
   "type": "module",
   "main": "lib/index.js",
@@ -69,6 +69,9 @@
     "bench": "node --experimental-strip-types --test src/tests/benchmark.test.ts",
     "verify": "node scripts/verify-plugin.mjs",
     "pack": "npm pack --dry-run"
+  },
+  "dependencies": {
+    "nodemailer": "^10.1.4"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

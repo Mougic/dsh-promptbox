@@ -49,11 +49,11 @@ export const CSS = `
 
 /* ---------- 入口按钮 ---------- */
 .pbx-entry {
-  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px;
-  border-radius: 999px; border: 1px solid var(--pbx-hairline);
+  display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px;
+  border-radius: 999px; border: 0; outline: none;
   background: var(--pbx-panel-bg); backdrop-filter: blur(20px) saturate(180%);
   color: CanvasText; font: inherit; font-size: var(--pbx-fs-sm); cursor: pointer;
-  transition: background 180ms var(--pbx-spring), border-color 180ms var(--pbx-spring);
+  transition: background 180ms var(--pbx-spring);
 }
 .pbx-entry:hover { background: var(--pbx-surface-2); }
 .pbx-entry[data-promptbox-anchor="float"] { position: absolute; right: 10px; top: -36px; z-index: 40; }
@@ -332,31 +332,38 @@ export const CSS = `
 /* ---------- 输入区快捷卡片条（插入输入控件组之后，不遮挡宿主功能） ---------- */
 .pbx-quickstrip {
   position: relative; z-index: 20; display: flex; align-items: center; gap: 4px;
-  width: 100%; max-width: 100%; margin: 8px 0 0; padding: 6px; overflow: hidden;
+  margin: 6px auto 0; padding: 3px 4px; overflow: hidden;
   border-radius: var(--pbx-r-card); border: 0.5px solid var(--pbx-hairline);
   background: var(--pbx-panel-bg); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
   backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
 }
 .pbx-quick-viewport {
-  flex: 1; min-width: 0; display: flex; gap: 6px; overflow-x: auto; scroll-behavior: smooth;
+  flex: 1; min-width: 0; display: flex; gap: 5px; overflow-x: auto; overflow-y: hidden;
+  scroll-behavior: smooth; scrollbar-width: none;
 }
-.pbx-quick-arrow { flex: 0 0 36px; }
+.pbx-quick-viewport::-webkit-scrollbar { display: none; }
+.pbx-quick-arrow { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; }
 .pbx-quick-arrow:first-child svg { transform: rotate(180deg); }
-.pbx-quick-create { flex: 0 0 auto; }
+.pbx-quick-create { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; }
 .pbx-compact-card {
-  flex: 0 0 auto; display: flex; flex-direction: column; justify-content: center; gap: 3px;
-  width: 168px; min-height: 48px; padding: 5px 8px; border-radius: var(--pbx-r-tag);
+  flex: 0 0 auto; display: flex; flex-direction: row; align-items: center; gap: 6px;
+  width: 168px; height: 28px; padding: 0 7px; border-radius: var(--pbx-r-tag);
   border: 0.5px solid var(--pbx-hairline); background: var(--pbx-surface);
   cursor: pointer; text-align: left; font: inherit;
-  transition: background 150ms var(--pbx-spring);
+  transition: background 150ms var(--pbx-spring), border-color 150ms var(--pbx-spring);
 }
-.pbx-compact-card:hover { background: var(--pbx-surface-2); }
-.pbx-compact-title { font-size: var(--pbx-fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 152px; }
-.pbx-compact-badges { display: flex; gap: 3px; max-width: 152px; overflow: hidden; }
+.pbx-compact-card:hover, .pbx-compact-card:focus-visible {
+  background: color-mix(in srgb, var(--pbx-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--pbx-accent) 55%, transparent);
+  outline: none;
+}
+.pbx-compact-title { flex: 1 1 auto; min-width: 0; font-size: var(--pbx-fs-xs); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pbx-compact-badges { flex: 0 0 auto; display: flex; gap: 3px; max-width: 76px; overflow: hidden; }
 .pbx-compact-badges:empty { display: none; }
 .pbx-compact-badge {
-  max-width: 74px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 72px; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   border: 0.5px solid var(--pbx-hairline); border-radius: var(--pbx-r-tag); color: var(--pbx-muted); font-size: 9px;
+  line-height: 14px;
 }
 
 /* ---------- 标签颜色 ---------- */
@@ -372,6 +379,13 @@ export const CSS = `
 .pbx-color-preset { width: 28px; height: 28px; border: 1px solid var(--pbx-hairline); border-radius: 50%; cursor: pointer; }
 .pbx-color-native { width: 36px; height: 36px; padding: 2px; border: 0.5px solid var(--pbx-hairline); border-radius: var(--pbx-r-tag); background: var(--pbx-surface); }
 .pbx-color-hex { width: 110px; font-family: var(--pbx-font-mono); text-transform: uppercase; }
+
+/* ---------- 发送邮箱 ---------- */
+.pbx-mail-grid { align-items: flex-start; }
+.pbx-mail-grid .pbx-field:first-child { flex: 1 1 auto; }
+.pbx-mail-grid .pbx-field:last-child { flex: 0 0 96px; }
+.pbx-check { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 2px 0; }
+.pbx-check input { width: 16px; height: 16px; accent-color: var(--pbx-accent); }
 
 /* ---------- 窄紧凑模式（#16）：只压缩留白与文字，不动色值/圆角/材质 ---------- */
 .pbx-panel.pbx-compact { grid-template-rows: auto auto auto minmax(0, 1fr); }
