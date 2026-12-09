@@ -86,6 +86,21 @@ export const CSS = `
   color: var(--pbx-muted); border: 0.5px solid var(--pbx-hairline); font-variant-numeric: tabular-nums;
 }
 .pbx-sub { font-size: var(--pbx-fs-sm); color: var(--pbx-muted); }
+.pbx-update {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 7px;
+  border: 0.5px solid color-mix(in srgb, var(--pbx-accent) 45%, transparent);
+  border-radius: var(--pbx-r-tag); background: color-mix(in srgb, var(--pbx-accent) 12%, transparent);
+  color: var(--pbx-accent); font: inherit; font-size: 10px; line-height: 1; cursor: pointer;
+  white-space: nowrap;
+}
+.pbx-update[hidden] { display: none; }
+.pbx-update:hover { background: color-mix(in srgb, var(--pbx-accent) 20%, transparent); }
+.pbx-help-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: var(--pbx-fs-sm); }
+.pbx-kbd {
+  flex: 0 0 auto; min-width: 88px; padding: 2px 6px; border-radius: var(--pbx-r-tag);
+  border: 0.5px solid var(--pbx-hairline); background: var(--pbx-surface); text-align: center;
+  font: inherit; font-size: 10px; color: var(--pbx-muted); font-variant-numeric: tabular-nums;
+}
 .pbx-grow { flex: 1; }
 .pbx-banner {
   display: flex; align-items: center; gap: 8px; margin: 8px 16px 0; padding: 8px 10px;
@@ -345,6 +360,14 @@ export const CSS = `
 .pbx-quick-arrow { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; }
 .pbx-quick-arrow:first-child svg { transform: rotate(180deg); }
 .pbx-quick-create { flex: 0 0 28px; width: 28px; height: 28px; min-height: 0; }
+.pbx-quick-empty {
+  flex: 1 1 auto; height: 28px; padding: 0 10px; border: 0; border-radius: var(--pbx-r-tag);
+  background: transparent; color: var(--pbx-muted); font: inherit; font-size: var(--pbx-fs-xs);
+  text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.pbx-quick-empty:hover, .pbx-quick-empty:focus-visible {
+  background: color-mix(in srgb, var(--pbx-accent) 10%, transparent); color: var(--pbx-text); outline: none;
+}
 .pbx-compact-card {
   flex: 0 0 auto; display: flex; flex-direction: row; align-items: center; gap: 6px;
   width: 168px; height: 28px; padding: 0 7px; border-radius: var(--pbx-r-tag);

@@ -12,7 +12,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.5.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.6.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -28,7 +28,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 ## 安全更新
 
 1. 打开 PromptBox，进入「备份查看 → 备份并更新」。
-2. 输入目标版本标签（例如 `v2.5.0`），点击「备份并继续」。
+2. 输入目标版本标签（例如 `v2.6.0`），点击「备份并继续」。
 3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
 4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
 
@@ -46,7 +46,11 @@ dsh --profile web --dump-config | grep dsh-promptbox
 - **AI 提示词格式**：调用宿主已配置的模型把内容整理成标准提示词模板（角色 / 背景 / 目标 / 输入 / 约束 / 输出格式 / 验收标准）；宿主不提供模型通道时直接套用本地模板
 - **月度备份快照**：每月首次打开时自动在本地保存 Markdown + JSON 快照，面板「备份查看」可回看与导出
 - **安全更新**：「备份查看 → 备份并更新」先保存快照并导出 Markdown + JSON，成功后才显示更新命令
-- **发送邮箱**：导出菜单可把 Markdown + JSON 备份作为附件，经本机 SMTP 发送到指定邮箱
+- **发送邮箱**：导出菜单可把 Markdown + JSON 备份作为附件，经本机 SMTP 发送到指定邮箱；内置 QQ / 163 / 126 / Gmail / Outlook 预设，可先发测试邮件，勾选「记住」后授权码由宿主保存到 `~/.dsh/promptbox-mail.json`（0600），不写入浏览器存储与导出文件
+- **快捷键帮助**：面板右上角帮助按钮或按 `?` 查看全部按键
+- **新版本提示**：面板头部按 GitHub 最新 release 提示可更新版本（每 6 小时最多检查一次，离线静默）
+- **备份可迁移配色**：Markdown / JSON 备份会带上徽标颜色，导入后自动恢复
+- **快捷区空状态**：没有快捷卡片时给出说明，点击进入面板收藏
 - **预置升级**：35 张预置卡按内容指纹同步，用户改过的不覆盖、删过的不复活
 - **中英双语**：面板文案与预置标题跟随语言，用户自定义内容不翻译
 
@@ -54,7 +58,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 
 ```
 lib/                    # 构建产物（已提交，DSH 直接加载）
-  index.js              # host 半体：注册 /promptbox/api/polish 路由
+  index.js              # host 半体：注册 /promptbox/api/polish、/promptbox/mail、/promptbox/mail-config 路由
   client.js             # client 半体：window.__ModuleLoader__.load 包裹
 cordis.patch.yml        # 组合包补丁层（id 与包名一致）
 src/
@@ -62,7 +66,7 @@ src/
   host/                 # Node 半体：润色路由、请求校验、模型通道探测
   client/               # 浏览器半体：入口挂载、面板、编辑弹窗、DOM 适配
   i18n/                 # zh.json / en.json / presets.en.json
-  tests/                # 105 项单测 + 性能基准
+  tests/                # 111 项单测 + 性能基准
 scripts/
   build.mjs             # esbuild 产出 lib/（改源码后必须重跑并提交）
   verify-plugin.mjs     # 打包合规自检（CI 使用）

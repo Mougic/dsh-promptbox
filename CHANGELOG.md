@@ -2,6 +2,27 @@
 
 本文件记录 PromptBox 的重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.6.0] - 2026-12-09
+
+**邮箱发送更安全、备份可迁移配色、面板帮助与更新提示。**
+
+### Added
+
+- **邮箱服务商预设**：QQ / 163 / 126 / Gmail / Outlook 一键带出服务器与端口，保留「自定义服务器」。
+- **发送测试**：先发一封测试邮件验证 SMTP，再发送正式备份。
+- **快捷键帮助**：面板右上角帮助按钮，或直接按 `?`，查看 ↑↓ / Enter / Ctrl 多选 / ← → / Esc 等按键。
+- **新版本提示**：面板头部读取 GitHub 最新 release，比当前版本新时显示可更新入口；结果缓存 6 小时，离线或请求失败静默跳过。
+- **快捷区空状态**：没有快捷卡片时显示说明，点击直接打开面板收藏。
+- **配色随备份迁移**：Markdown 的 meta 与 JSON 的 `ui.tagColors` 会带上徽标颜色，导入时自动合并生效。
+
+### Changed
+
+- **授权码改由宿主保存**：SMTP 设置写入 `~/.dsh/promptbox-mail.json`（0600，仅本机）；已保存后浏览器只拿到账号信息，发送时用 `useSaved` 让授权码不离开宿主进程。旧的 localStorage 凭证不再读取。
+
+### Security
+
+- 新增 `/promptbox/mail-config` 路由，与发件路由一致：仅 loopback、校验 Host/Origin、限制 body 大小、错误只返回固定 code。
+
 ## [2.5.0] - 2026-12-09
 
 **快捷区贴合输入框、入口去边框、邮箱发送备份。**

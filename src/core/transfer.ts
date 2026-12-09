@@ -40,9 +40,23 @@ export function decodeMeta(text) {
   }
 }
 
+// 徽标颜色：只接受 #rrggbb，导入时不必信任外部文件
+export function sanitizeTagColors(raw) {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "string" || !/^#[0-9a-fA-F]{6}$/.test(v)) continue;
+    const key = String(k).trim().slice(0, 40);
+    if (key && !["__proto__", "constructor", "prototype"].includes(key)) out[key] = v.toLowerCase();
+  }
+  return out;
+}
+
 // ---------- Markdown 导出（3.7） ----------
 export function exportMarkdown(state, now = Date.now()) {
-  const meta = { version: 1, exportedAt: new Date(now).toISOString(), locale: "zh" };
+  const tagColors = sanitizeTagColors(state.ui && state.ui.tagColors);
+  const meta: any = { version: 1, exportedAt: new Date(now).toISOString(), locale: "zh" };
+  if (Object.keys(tagColors).length) meta.tagColors = tagColors;
   const metaComment = "{/* promptbox:meta " + encodeMeta(meta) + " */}";
   const lines = ["# PromptBox Export", metaComment, ""];
   // 只跳过虚拟 Tab「全部」；快捷区必须导出，否则收藏卡在导出→导入回环里丢失
@@ -77,6 +91,7 @@ function stripClosing(line) {
 export function parseMarkdown(text) {
   const errors: any[] = [];
   const cards: any[] = [];
+  let tagColors: Record<string, string> = {};
   let cat: string | null = null;
   let cur: any = null;
   let inPrompt = false;
@@ -84,6 +99,13 @@ export function parseMarkdown(text) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const ln = i + 1;
+    // 文件头元数据：带回徽标颜色，保证导出→导入后配色不丢
+    if (!cur && line.includes("promptbox:meta")) {
+      const m = line.match(/promptbox:meta\s+([\s\S]*?)\s*\*\//);
+      const meta = m ? decodeMeta(m[1]) : null;
+      if (meta) tagColors = sanitizeTagColors(meta.tagColors);
+      continue;
+    }
     if (line.startsWith("## 分类：")) { cat = line.slice("## 分类：".length).trim(); cur = null; continue; }
     if (line.startsWith("### ")) {
       const title = line.slice(4).trim();
@@ -140,18 +162,21 @@ export function parseMarkdown(text) {
       }
     }
   }
-  return { cards, errors };
+  return { cards, errors, tagColors };
 }
 
 // ---------- JSON 导出/导入 ----------
 export function exportJson(state, deletedCards, now = Date.now()) {
-  return JSON.stringify({
+  const tagColors = sanitizeTagColors(state.ui && state.ui.tagColors);
+  const data: any = {
     version: 1,
     exportedAt: new Date(now).toISOString(),
     categories: state.categories,
     cards: state.cards.filter((c) => !c.deletedAt),
     deletedCards: state.cards.filter((c) => c.deletedAt),
-  }, null, 2);
+  };
+  if (Object.keys(tagColors).length) data.ui = { tagColors };
+  return JSON.stringify(data, null, 2);
 }
 
 export function parseJson(text) {

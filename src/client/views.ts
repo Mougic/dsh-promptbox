@@ -13,6 +13,7 @@ import type { Snapshot } from "../core/backups.ts";
 
 export const DELETED_VIEW = "cat_deleted";
 export const ALL_VIEW = "cat_all";
+const UPDATE_PAGE = "https://github.com/Mougic/dsh-promptbox/releases/latest";
 
 export interface PanelHost {
   t: Translate;
@@ -26,6 +27,7 @@ export interface PanelHost {
   onExport(kind: "md" | "json" | "mail"): void;
   onExportCards?(cards: Card[], kind: "md" | "json"): void;
   onImport(): void;
+  onOpenPanel?(): void;
   onBackupView(): void;
   onReload(): void;
   onEdit(card: Card | null): void;
@@ -82,6 +84,7 @@ export class Panel {
   private footEl: HTMLElement;
   private bannerEl: HTMLElement;
   private titleEl: HTMLElement;
+  private updateEl: HTMLElement;
   private debounce: number | null = null;
   private dropLine: HTMLElement;
   private hoverCard: HTMLElement | null = null;
@@ -130,6 +133,12 @@ export class Panel {
       }, 0);
     });
     this.titleEl = el("span", { class: "pbx-title", text: host.t("panel.title") });
+    // 新版本提示：默认隐藏，由 App 检测到 GitHub 上更新的 tag 后点亮
+    this.updateEl = el("button", {
+      class: "pbx-update pbx-hide-compact",
+      attrs: { type: "button", hidden: true },
+      on: { click: () => window.open(UPDATE_PAGE, "_blank", "noopener") },
+    });
     this.footEl = el("div", { class: "pbx-footer" });
     this.bannerEl = el("div", {});
     this.root = this.build();
@@ -167,6 +176,7 @@ export class Panel {
       el("span", { class: "pbx-title-icon", text: "💡", attrs: { "aria-hidden": "true" } }),
       this.titleEl,
       el("span", { class: "pbx-version", text: `v${PLUGIN_VERSION_STRING}` }),
+      this.updateEl,
       el("span", { class: "pbx-sub pbx-hide-compact", text: t("panel.subtitle") }),
       el("span", { class: "pbx-grow" }),
       el("button", {
@@ -199,6 +209,7 @@ export class Panel {
         attrs: { type: "button", title: t("header.backup"), "aria-label": t("header.backup") },
         on: { click: () => this.host.onBackupView() },
       }, [icon("clock"), el("span", { class: "pbx-btn-label", text: t("header.backup") })]),
+      iconButton("help", t("header.help"), () => openHelpDialog(t)),
       iconButton("close", t("header.close"), () => this.host.onClose()),
     ]);
 
@@ -228,6 +239,17 @@ export class Panel {
   focusSearch(): void {
     this.searchInput.focus();
     this.searchInput.select();
+  }
+
+  /** 有新版本时点亮头部提示；tag 为 null 表示不提示 */
+  setUpdate(tag: string | null): void {
+    if (!tag) {
+      this.updateEl.hidden = true;
+      return;
+    }
+    this.updateEl.textContent = this.host.t("update.available", { version: tag });
+    this.updateEl.title = this.host.t("update.availableTitle");
+    this.updateEl.hidden = false;
   }
 
   // ---------- 渲染 ----------
@@ -981,6 +1003,13 @@ export class Panel {
   }
 
   private onKeydown(ev: KeyboardEvent): void {
+    const target = ev.target as HTMLElement | null;
+    const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    if (ev.key === "?" && !typing) {
+      ev.preventDefault();
+      openHelpDialog(this.host.t);
+      return;
+    }
     if (ev.key.startsWith("Arrow") && this.moveFocus(ev.key)) {
       ev.preventDefault();
       return;
@@ -1211,7 +1240,16 @@ export function quickStrip(host: PanelHost, onInsert: (card: Card) => void): HTM
   const cards = visibleCards(state, { categoryId: "cat_quick", query: "", tag: "", badge: "" }, "usage").slice(0, 24);
   const strip = el("div", { class: "pbx-quickstrip", attrs: { "data-promptbox-root": "" } });
   const viewport = el("div", { class: "pbx-quick-viewport", attrs: { role: "list" } });
-  for (const card of cards) viewport.append(compactCard(host, card, onInsert));
+  if (cards.length) {
+    for (const card of cards) viewport.append(compactCard(host, card, onInsert));
+  } else {
+    // 空状态：说明卡片从哪来，点一下直接进面板收藏
+    viewport.append(el("button", {
+      class: "pbx-quick-empty",
+      attrs: { type: "button", title: host.t("quick.emptyHint") },
+      on: { click: () => host.onOpenPanel?.() },
+    }, [el("span", { text: host.t("quick.empty") })]));
+  }
   const scroll = (direction: number) => viewport.scrollBy({ left: direction * Math.max(160, viewport.clientWidth * 0.7), behavior: "smooth" });
   const previous = el("button", {
     class: "pbx-icon-btn pbx-quick-arrow", attrs: { type: "button", title: host.t("quick.previous"), "aria-label": host.t("quick.previous") },
@@ -1242,6 +1280,10 @@ export function quickStrip(host: PanelHost, onInsert: (card: Card) => void): HTM
     options[nextIndex].scrollIntoView({ block: "nearest", inline: "nearest" });
   });
   strip.append(previous, viewport, next, create);
+  if (!cards.length) {
+    previous.style.display = "none";
+    next.style.display = "none";
+  }
   return strip;
 }
 
@@ -1443,6 +1485,31 @@ export function quickChips(host: PanelHost): HTMLElement | null {
 
 export function notify(host: PanelHost, key: string): void {
   toast(host.t(key));
+}
+
+/** 快捷键帮助：列出面板与快捷条里真实生效的按键 */
+export function openHelpDialog(t: Translate): void {
+  const overlay = openOverlay({ label: t("help.title"), onClose: () => undefined });
+  const rows: [string, string][] = [
+    ["↑ ↓", t("help.move")],
+    ["Enter / Space", t("help.insert")],
+    ["Ctrl/⌘ + 点击", t("help.multi")],
+    ["Shift + 点击", t("help.range")],
+    ["← →", t("help.strip")],
+    ["?", t("help.open")],
+    ["Esc", t("help.escape")],
+  ];
+  overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+    el("div", { class: "pbx-dialog-head", text: t("help.title") }),
+    el("div", { class: "pbx-dialog-body" }, rows.map(([key, desc]) =>
+      el("div", { class: "pbx-help-row" }, [
+        el("kbd", { class: "pbx-kbd", text: key }),
+        el("span", { text: desc }),
+      ]))),
+    el("div", { class: "pbx-dialog-foot" }, [
+      el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("help.close"), on: { click: () => overlay.close() } }),
+    ]),
+  ]));
 }
 
 // ---------- 备份查看：月度本地快照列表 ----------

@@ -97,3 +97,19 @@ test("json 回环保留分类与元数据", () => {
   assert.equal(r.data.cards[0].presetId, "learn-summary");
   assert.equal(r.data.categories.length, 5);
 });
+
+test("徽标颜色随 md 备份导出并回读（非法色值被丢弃）", () => {
+  const st = sampleState();
+  st.ui = { tagColors: { 学习: "#3B82F6", 坏值: "red" } };
+  const parsed = parseMarkdown(exportMarkdown(st));
+  assert.deepEqual(parsed.tagColors, { 学习: "#3b82f6" });
+});
+
+test("徽标颜色随 json 备份导出并回读", () => {
+  const st = sampleState();
+  st.ui = { tagColors: { 学习: "#3B82F6" } };
+  const r = parseJson(exportJson(st, null));
+  assert.ok(r.ok);
+  assert.equal(r.data.ui.tagColors.学习, "#3b82f6");
+  assert.equal(parseJson(exportJson(sampleState(), null)).data.ui, undefined);
+});
