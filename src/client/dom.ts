@@ -49,18 +49,6 @@ export function findComposer(doc: Document | null = typeof document === "undefin
 }
 
 /** 入口按钮锚点：「AI 控制电脑」按钮右侧；找不到时退回输入框右上角浮层 */
-export function findEntryAnchor(doc: Document | null = typeof document === "undefined" ? null : document): HTMLElement | null {
-  if (!doc) return null;
-  const byTestId = doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]');
-  if (byTestId) return byTestId;
-  const buttons = Array.from(doc.querySelectorAll<HTMLElement>("button"));
-  const byText = buttons.find((b) => {
-    const text = (b.textContent || "").trim();
-    return /AI\s*控制电脑|Control (your )?computer|AI\s*control/i.test(text) && !isOwned(b);
-  });
-  return byText || null;
-}
-
 /** 快捷条锚点：输入框所在的完整控件组，快捷条插入其后，避免遮挡宿主按钮。 */
 export function findComposerGroup(composer: HTMLElement): HTMLElement {
   const group = composer.parentElement?.closest<HTMLElement>(

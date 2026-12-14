@@ -6,19 +6,16 @@
 // 宿主不提供该服务时返回 501，浏览器半体自动降级为本地整理，不影响其它功能。
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { buildPolishInstruction, extractText, POLISH_MAX_INPUT, POLISH_PATH } from "../core/polish.ts";
+import { guardRequest, readJsonBody, sendBodyError, sendJson, type Guard } from "./http-guard.ts";
 
 export { POLISH_PATH };
+export { isLoopbackAddress, isLoopbackHostHeader, isLoopbackOrigin } from "./http-guard.ts";
 export const POLISH_MAX_BODY = 64 * 1024;
 
 export interface RouteInstallResult {
   registered: boolean;
   reason?: string;
   dispose?: () => void;
-}
-
-interface Guard {
-  status: number;
-  code: string;
 }
 
 /** 从 Cordis 容器里取服务：新版用 ctx.get(name)，老版/直接挂载用属性访问。 */
@@ -58,19 +55,17 @@ export function installPolishRoute(ctx: any): RouteInstallResult {
 export function createHandler(ctx: any) {
   return async (req: IncomingMessage, res: ServerResponse) => {
     const guard = checkRequest(req);
-    if (guard) return send(res, guard.status, { code: guard.code });
+    if (guard) return sendJson(res, guard.status, { code: guard.code });
 
     let payload: any;
     try {
-      payload = await readJsonBody(req);
+      payload = await readJsonBody(req, POLISH_MAX_BODY);
     } catch (error: any) {
-      return send(res, error && error.code === "TOO_LARGE" ? 413 : 400, {
-        code: error && error.code === "TOO_LARGE" ? "BODY_TOO_LARGE" : "BAD_REQUEST",
-      });
+      return sendBodyError(res, error);
     }
 
     const text = typeof payload?.text === "string" ? payload.text.slice(0, POLISH_MAX_INPUT) : "";
-    if (!text.trim()) return send(res, 400, { code: "EMPTY_TEXT" });
+    if (!text.trim()) return sendJson(res, 400, { code: "EMPTY_TEXT" });
 
     let result: { text: string; via: string } | null = null;
     try {
@@ -78,73 +73,16 @@ export function createHandler(ctx: any) {
     } catch {
       result = null;
     }
-    if (!result) return send(res, 501, { code: "LLM_UNAVAILABLE" });
-    return send(res, 200, { text: result.text, via: result.via });
+    if (!result) return sendJson(res, 501, { code: "LLM_UNAVAILABLE" });
+    return sendJson(res, 200, { text: result.text, via: result.via });
   };
 }
 
 // ---------- 请求校验 ----------
 
+/** 润色路由的请求闸门（POST + 64KB 上限），供单测直接调用 */
 export function checkRequest(req: IncomingMessage): Guard | null {
-  if ((req.method || "").toUpperCase() !== "POST") return { status: 405, code: "METHOD_NOT_ALLOWED" };
-  if (!isLoopbackAddress(req.socket?.remoteAddress)) return { status: 403, code: "FORBIDDEN" };
-  if (!isLoopbackHostHeader(req.headers?.host)) return { status: 403, code: "FORBIDDEN" };
-  if (!isLoopbackOrigin(req.headers?.origin)) return { status: 403, code: "FORBIDDEN" };
-  const len = Number(req.headers?.["content-length"] ?? 0);
-  if (Number.isFinite(len) && len > POLISH_MAX_BODY) return { status: 413, code: "BODY_TOO_LARGE" };
-  return null;
-}
-
-export function isLoopbackAddress(addr?: string | null): boolean {
-  if (!addr) return false;
-  const a = addr.replace(/^::ffff:/i, "");
-  return a === "127.0.0.1" || a === "::1" || a.startsWith("127.");
-}
-
-export function isLoopbackHostHeader(host?: string | null): boolean {
-  if (!host) return false;
-  const name = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
-  return name === "localhost" || name === "127.0.0.1" || name === "::1" || name.startsWith("127.");
-}
-
-export function isLoopbackOrigin(origin?: string | null): boolean {
-  if (!origin) return true; // 同源请求可能不带 Origin
-  try {
-    const u = new URL(origin);
-    return (u.protocol === "http:" || u.protocol === "https:") && isLoopbackHostHeader(u.host);
-  } catch {
-    return false;
-  }
-}
-
-async function readJsonBody(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
-    size += buf.length;
-    if (size > POLISH_MAX_BODY) {
-      const err: any = new Error("BODY_TOO_LARGE");
-      err.code = "TOO_LARGE";
-      throw err;
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (!raw) return {};
-  return JSON.parse(raw);
-}
-
-function send(res: ServerResponse, status: number, body: any) {
-  try {
-    const payload = JSON.stringify(body);
-    res.statusCode = status;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store");
-    res.end(payload);
-  } catch {
-    /* 客户端已断开时忽略 */
-  }
+  return guardRequest(req, "POST", POLISH_MAX_BODY);
 }
 
 // ---------- 模型调用 ----------

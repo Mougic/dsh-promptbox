@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store, KEYS, normalizeCategories, BUILTIN_IDS } from "../core/store.ts";
-import { cleanTagLabel, tagTaxonomy, markdownBlocks, matchRanges, railCategories, sortCards, visibleCards } from "../client/logic.ts";
+import { cleanTagLabel, tagTaxonomy, markdownBlocks, matchRanges, railCategories, sortCards, visibleCards, clampPopover } from "../client/logic.ts";
 
 function memStorage() {
   const data = new Map<string, string>();
@@ -154,4 +154,52 @@ test("visibleCards：分类 + 关键词（AND）过滤", () => {
   assert.deepEqual(hit.map((c) => c.id), ["1"]);
   const none = visibleCards(state, { categoryId: "cat_x", query: "营销 总结", tag: "" });
   assert.equal(none.length, 0);
+});
+
+// ---------- 浮层定位：不越界、能翻转、超高内部滚动 ----------
+const VP = { w: 1280, h: 800 };
+
+test("clampPopover：常规位置保持在锚点下方", () => {
+  const pos = clampPopover({ left: 400, top: 200, right: 500, bottom: 240 }, { w: 200, h: 160 }, VP, { gap: 6 });
+  assert.equal(pos.left, 400);
+  assert.equal(pos.top, 246);
+  assert.equal(pos.maxHeight, undefined);
+});
+
+test("clampPopover：底部空间不足时翻转到锚点上方", () => {
+  const pos = clampPopover({ left: 400, top: 700, right: 500, bottom: 740 }, { w: 200, h: 200 }, VP, { gap: 6 });
+  assert.ok(pos.top + 200 <= 740, `top=${pos.top} 应与锚点不重叠`);
+  assert.ok(pos.top >= 8);
+});
+
+test("clampPopover：右侧越界左移且四边留 8px", () => {
+  const pos = clampPopover({ left: 1200, top: 100, right: 1270, bottom: 140 }, { w: 260, h: 120 }, VP);
+  assert.equal(pos.left, 1012);
+  assert.ok(pos.left + 260 <= VP.w - 8 + 0.001);
+});
+
+test("clampPopover：传入面板 bounds 时浮层不越出面板", () => {
+  const panel = { left: 32, top: 34, right: 912, bottom: 646 };
+  const pos = clampPopover({ left: 880, top: 100, right: 900, bottom: 130 }, { w: 248, h: 300 }, VP, { gap: 6, bounds: panel });
+  assert.ok(pos.left >= panel.left + 8, `left=${pos.left}`);
+  assert.ok(pos.left + 248 <= panel.right - 8, `right=${pos.left + 248}`);
+  assert.ok(pos.top >= panel.top + 8);
+  assert.ok(pos.top + 300 <= panel.bottom - 8);
+});
+
+test("clampPopover：穷举小范围锚点与尺寸都不越界", () => {
+  for (const left of [0, 3, 640, 1275]) {
+    for (const top of [0, 5, 400, 795]) {
+      for (const w of [40, 180, 600, 1400]) {
+        for (const h of [30, 120, 500, 900]) {
+          const pos = clampPopover({ left, top, right: left + 60, bottom: top + 30 }, { w, h }, VP, { gap: 6 });
+          assert.ok(pos.left >= 8, `left=${pos.left}`);
+          assert.ok(pos.top >= 8, `top=${pos.top}`);
+          if (w <= VP.w - 16) assert.ok(pos.left + w <= VP.w - 8, `left+w=${pos.left + w}`);
+          if (!pos.maxHeight && h <= VP.h - 16) assert.ok(pos.top + h <= VP.h - 8, `top+h=${pos.top + h}`);
+          if (h > VP.h - 16) assert.equal(pos.maxHeight, VP.h - 16);
+        }
+      }
+    }
+  }
 });

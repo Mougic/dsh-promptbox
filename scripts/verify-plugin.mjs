@@ -1,7 +1,7 @@
 // scripts/verify-plugin.mjs — 打包合规自检（无第三方依赖，CI 与本地共用）
 // 覆盖 DSH 插件标准里最容易翻车的结构性问题：
 //   manifest 指向不存在的产物、patch 未随包发布、三方 id 不一致、client 半体缺失。
-import { readFile, access } from "node:fs/promises";
+import { readFile, readdir, access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -82,6 +82,28 @@ else pass("files 覆盖 patch 与产物");
 const readme = await readFile(path.join(root, "README.md"), "utf8").catch(() => "");
 if (readme && !readme.includes(pkg.name)) fail("README 未出现包名，安装命令可能与实际不符");
 else if (readme) pass("README 安装命令与包名一致");
+
+// 7. 文档引用的仓库内路径必须真实存在（历史缺陷：文档指向已删除/改名的文件）
+const docFiles = ["README.md"];
+for (const f of (await readdir(path.join(root, "docs")).catch(() => []))) {
+  if (f.endsWith(".md")) docFiles.push(path.join("docs", f));
+}
+const refPattern = /\b(?:src|scripts|docs|lib)\/[\w\-.]+(?:\.(?:ts|mjs|js|json|yml|md))/g;
+const missingRefs = new Set();
+for (const rel of docFiles) {
+  const text = await readFile(path.join(root, rel), "utf8").catch(() => "");
+  for (const hit of text.match(refPattern) || []) {
+    if (!(await exists(hit))) missingRefs.add(`${rel} → ${hit}`);
+  }
+}
+if (missingRefs.size) fail(`文档引用了不存在的路径：${[...missingRefs].join("；")}`);
+else pass("文档引用的仓库路径均存在");
+
+// 8. CI 与 Node 版本约束（历史缺陷：无 workflow 却挂 CI 徽章；engines 与官方不一致）
+if (!(await exists(".github/workflows/ci.yml"))) fail("缺少 .github/workflows/ci.yml（README 的 CI 徽章会失效）");
+else pass("CI workflow 存在");
+if (pkg.engines?.node !== "^22.19 || >=24") fail(`engines.node 为 ${pkg.engines?.node}，与官方要求 ^22.19 || >=24 不一致`);
+else pass("engines.node 符合官方要求");
 
 // 输出
 for (const line of ok) console.log(`  ok   ${line}`);

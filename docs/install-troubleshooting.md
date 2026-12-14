@@ -140,7 +140,7 @@ window.__ModuleLoader__.load("dsh-promptbox", function () {
 ```bash
 # 1. 跑完整检查
 npm run typecheck      # 类型检查
-npm test               # 89 项单测
+npm test               # 142 项单测
 npm run build          # 重建 lib/
 npm run verify         # manifest/patch/产物/id 一致性
 
@@ -169,7 +169,7 @@ grep -o 'id: "[^"]*"' lib/client.js        # 应该是 id: "dsh-promptbox"
 
 ```bash
 # Git 安装（带 tag 锁定版本）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.6.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.7.0
 
 # 验证配置层生效
 dsh --profile web --dump-config

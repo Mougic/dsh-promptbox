@@ -87,3 +87,25 @@ test("备份提醒：超过 30 天提醒一次后降为每周一次", () => {
   assert.equal(needsBackupReminder(rec, now + 8 * 86400000), true, "一周后再次提醒");
   assert.ok(JSON.parse(storage.getItem(BACKUP_KEY) as string).lastReminderAt > 0);
 });
+
+// 属性测试（properties.test.ts）发现的两个反例，固化为回归锚点：
+test("同一份备份连导两次不翻倍（merge 必须保留来源 id 才能去重）", () => {
+  const { store } = seededStore();
+  const incoming = [{ id: "imp_1", title: "导入卡", prompt: "x", tags: [] }];
+  store.importCards(incoming, [], "merge");
+  const second = store.importCards(incoming, [], "merge");
+  assert.equal(second.added.length, 0, "第二次零新增");
+  assert.equal(store.state.cards.filter((c) => c.title === "导入卡").length, 1);
+});
+
+test("正文含空行 / 行首 # 的卡片，导出→导入不被截断", () => {
+  const prompt = "第一段\n\n# 像标题的行\n**强调**\n结尾";
+  const state: any = {
+    version: 1, revision: 1,
+    categories: [{ id: "cat_import", name: "新导入", builtin: "import", order: 999900 }],
+    cards: [{ id: "p1", title: "特殊正文", prompt, categoryId: "cat_import", tags: [], badges: [], order: 100, createdAt: 1, updatedAt: 1, usageCount: 0 }],
+  };
+  const parsed = parseMarkdown(exportMarkdown(state));
+  assert.equal(parsed.cards.length, 1);
+  assert.equal(parsed.cards[0].prompt, prompt, "正文逐字还原");
+});

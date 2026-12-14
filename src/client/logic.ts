@@ -90,9 +90,56 @@ export function stepIndex(current: number, length: number, delta: number): numbe
   return (current + delta + length) % length;
 }
 
+/**
+ * 窗口化渲染条数：小列表全量渲染；超过阈值只渲染一页前缀，
+ * 滚动/键盘接近底部时按页增长（首屏 DOM 数量与卡片总量解耦）。
+ */
+export function windowLimit(total: number, threshold: number, page: number, current: number): number {
+  if (total <= threshold) return Math.max(0, total);
+  return Math.min(total, Math.max(page, current));
+}
+
 export function previewText(prompt: string, max = 120): string {
   const flat = String(prompt || "").replace(/\s+/g, " ").trim();
   return flat.length > max ? flat.slice(0, max) + "…" : flat;
+}
+
+// ---------- 浮层定位（纯函数，便于属性测试） ----------
+export interface Box { left: number; top: number; right: number; bottom: number }
+
+/**
+ * 计算浮层最终位置：优先放锚点下方，放不下且上方更空则翻转；四边留 margin；
+ * 超高时返回 maxHeight 供调用方限制高度并内部滚动。
+ */
+export function clampPopover(
+  anchor: Box,
+  size: { w: number; h: number },
+  viewport: { w: number; h: number },
+  opts: { gap?: number; margin?: number; bounds?: Box } = {},
+): { left: number; top: number; maxHeight?: number } {
+  const gap = opts.gap ?? 4;
+  const margin = opts.margin ?? 8;
+  // bounds：浮层允许出现的矩形（默认整个视口；面板内元素传面板矩形，避免压到面板外）
+  const bounds = opts.bounds ?? { left: 0, top: 0, right: viewport.w, bottom: viewport.h };
+  const minLeft = bounds.left + margin;
+  const maxRight = bounds.right - margin;
+  const minTop = bounds.top + margin;
+  const maxBottom = bounds.bottom - margin;
+  const w = Math.max(0, size.w);
+  const h = Math.max(0, size.h);
+  const spaceBelow = maxBottom - anchor.bottom;
+  const spaceAbove = anchor.top - minTop;
+  let top = anchor.bottom + gap;
+  if (h > spaceBelow && spaceAbove > spaceBelow) top = anchor.top - h - gap;
+  const maxTop = Math.max(minTop, maxBottom - h);
+  top = Math.max(minTop, Math.min(top, maxTop));
+  let left = anchor.left;
+  if (left + w > maxRight) left = maxRight - w;
+  left = Math.max(minLeft, left);
+  const result: { left: number; top: number; maxHeight?: number } = { left, top };
+  const maxHeight = maxBottom - minTop;
+  if (h > maxHeight) result.maxHeight = maxHeight;
+  return result;
 }
 
 /** 语言优先级：用户显式选择 > 文档语言 > 浏览器语言 > zh */

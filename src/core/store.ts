@@ -590,8 +590,11 @@ export class Store {
       const categoryId = inc.categoryId && this.state.categories.some((c) => c.id === inc.categoryId)
         ? inc.categoryId
         : (catByName.get(inc.categoryName) || BUILTIN_IDS.import);
+      // 保留来源 id：merge 的「按 id 去重」才有意义，同一份备份连导两次不会翻倍。
+      // 只有与现有卡片 id 冲突时才另分配。
+      const keepId = inc.id && !this.state.cards.some((c) => c.id === inc.id) ? inc.id : genId("pp");
       const card = {
-        id: genId("pp"), title: inc.title, titleEn: inc.titleEn,
+        id: keepId, title: inc.title, titleEn: inc.titleEn,
         prompt: inc.prompt || "", promptEn: inc.promptEn,
         categoryId, tags: dedupe(inc.tags || []), badges: inc.badges || [],
         order: nextOrder(this.state.cards, categoryId),

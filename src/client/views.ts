@@ -4,11 +4,11 @@ import type { Card, Category, State, UIPrefs } from "../core/types.ts";
 import type { Store } from "../core/store.ts";
 import type { Translate, Locale } from "./i18n.ts";
 import {
-  categoryCount, favoriteCards, formatTime, markdownBlocks, matchRanges, previewText,
-  cleanTagLabel, railCategories, recentlyDeleted, tagTaxonomy, visibleCards, type SortMode,
+  categoryCount, formatTime, markdownBlocks, matchRanges,
+  cleanTagLabel, railCategories, recentlyDeleted, tagTaxonomy, visibleCards, windowLimit, type SortMode,
 } from "./logic.ts";
-import { PLUGIN_VERSION_STRING } from "../core/version.ts";
-import { confirmDialog, el, icon, iconButton, openMenu, openOverlay, promptDialog, toast, type ToastOptions } from "./ui.ts";
+import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
+import { confirmDialog, el, icon, iconButton, openMenu, openOverlay, placePopover, promptDialog, toast, watchPopover, type ToastOptions } from "./ui.ts";
 import type { Snapshot } from "../core/backups.ts";
 
 export const DELETED_VIEW = "cat_deleted";
@@ -81,10 +81,12 @@ export class Panel {
   private listEl: HTMLElement;
   private tagSelect: HTMLElement;
   private tagMenu: HTMLElement | null = null;
+  private tagMenuCleanup: (() => void) | null = null;
   private footEl: HTMLElement;
   private bannerEl: HTMLElement;
   private titleEl: HTMLElement;
   private updateEl: HTMLElement;
+  private latestTag: string | null = null;
   private debounce: number | null = null;
   private dropLine: HTMLElement;
   private hoverCard: HTMLElement | null = null;
@@ -93,6 +95,12 @@ export class Panel {
   private pressTimer: number | null = null;
   private dragCardId: string | null = null;
   private suppressClickUntil = 0;
+  // 大列表窗口化：超过阈值只渲染一页，滚动或键盘接近底部时增量追加，
+  // 避免一次性为上千张卡建 DOM（首屏节点数与总量解耦）。
+  private static readonly PAGE = 60;
+  private static readonly WINDOW_THRESHOLD = 300;
+  private renderedLimit = 0;
+  private viewKey = "";
 
   constructor(host: PanelHost) {
     this.host = host;
@@ -209,7 +217,7 @@ export class Panel {
         attrs: { type: "button", title: t("header.backup"), "aria-label": t("header.backup") },
         on: { click: () => this.host.onBackupView() },
       }, [icon("clock"), el("span", { class: "pbx-btn-label", text: t("header.backup") })]),
-      iconButton("help", t("header.help"), () => openHelpDialog(t)),
+      iconButton("help", t("header.help"), () => openHelpDialog(t, this.latestTag)),
       iconButton("close", t("header.close"), () => this.host.onClose()),
     ]);
 
@@ -233,7 +241,17 @@ export class Panel {
     this.listEl.addEventListener("dragleave", (ev) => {
       if (ev.target === this.listEl) this.dropLine.remove();
     });
+    this.listEl.addEventListener("scroll", () => this.growWindow(), { passive: true });
     return panel;
+  }
+
+  /** 列表滚到接近底部时追加一页（窗口化渲染的增量加载） */
+  private growWindow(): void {
+    if (this.renderedLimit >= this.currentCards().length) return;
+    const el = this.listEl;
+    if (el.scrollTop + el.clientHeight < el.scrollHeight - 160) return;
+    this.renderedLimit += Panel.PAGE;
+    this.renderList();
   }
 
   focusSearch(): void {
@@ -243,6 +261,7 @@ export class Panel {
 
   /** 有新版本时点亮头部提示；tag 为 null 表示不提示 */
   setUpdate(tag: string | null): void {
+    this.latestTag = tag;
     if (!tag) {
       this.updateEl.hidden = true;
       return;
@@ -254,6 +273,7 @@ export class Panel {
 
   // ---------- 渲染 ----------
   render(): void {
+    this.closeTagMenu();
     // #16 紧凑模式：标题缩写、搜索框只留放大镜（不显示占位提示文字）
     this.titleEl.textContent = this.compact ? "Prompt" : this.host.t("panel.title");
     this.searchInput.placeholder = this.compact ? "" : this.host.t("search.placeholder");
@@ -409,6 +429,8 @@ export class Panel {
   }
 
   private closeTagMenu(): void {
+    this.tagMenuCleanup?.();
+    this.tagMenuCleanup = null;
     this.tagMenu?.remove();
     this.tagMenu = null;
     this.tagSelect.querySelector(".pbx-tag-trigger")?.setAttribute("aria-expanded", "false");
@@ -423,7 +445,7 @@ export class Panel {
   }
 
   private openTagMenu(): void {
-    const menu = el("div", { class: "pbx-tag-menu", attrs: { role: "group", "aria-label": this.host.t("tag.filterAria") } });
+    const menu = el("div", { class: "pbx-tag-menu", attrs: { role: "group", "aria-label": this.host.t("tag.filterAria"), "data-promptbox-root": "" } });
     menu.append(el("button", {
       class: "pbx-tag-option", attrs: { type: "button" }, text: this.host.t("tag.all"),
       on: { click: () => this.applyTagFilter("") },
@@ -454,9 +476,31 @@ export class Panel {
       menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
     if (!groups.length) menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.empty") }));
-    this.tagSelect.append(menu);
+    // 挂到 body 用 fixed 定位，避开 .pbx-panel 的 overflow:hidden 裁剪；统一走浮层定位器
+    document.body.append(menu);
     this.tagMenu = menu;
-    this.tagSelect.querySelector(".pbx-tag-trigger")?.setAttribute("aria-expanded", "true");
+    const trigger = this.tagSelect.querySelector<HTMLElement>(".pbx-tag-trigger");
+    const reposition = () => {
+      if (menu.isConnected && trigger) {
+        placePopover(menu, trigger.getBoundingClientRect(), { gap: 6, bounds: this.root.getBoundingClientRect() });
+      }
+    };
+    reposition();
+    const unwatch = watchPopover(menu, reposition);
+    const onDoc = (ev: MouseEvent) => {
+      const t = ev.target as Node | null;
+      if (t && (menu.contains(t) || trigger?.contains(t))) return;
+      this.closeTagMenu();
+    };
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === "Escape") this.closeTagMenu(); };
+    document.addEventListener("mousedown", onDoc, true);
+    document.addEventListener("keydown", onKey, true);
+    this.tagMenuCleanup = () => {
+      unwatch();
+      document.removeEventListener("mousedown", onDoc, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+    trigger?.setAttribute("aria-expanded", "true");
   }
 
   private sortMode(categoryId: string): SortMode {
@@ -488,6 +532,14 @@ export class Panel {
     const cards = this.currentCards();
     if (this.activeIndex >= cards.length) this.activeIndex = cards.length - 1;
 
+    // 视图签名变化（切分类 / 搜索 / 标签 / 排序）时重置窗口并回到顶部
+    const key = [ui.activeCategoryId, this.query, ui.tagFilter, ui.badgeFilter, this.sortMode(ui.activeCategoryId)].join("\u0001");
+    if (key !== this.viewKey) {
+      this.viewKey = key;
+      this.renderedLimit = 0;
+      this.listEl.scrollTop = 0;
+    }
+
     if (!cards.length) {
       this.listEl.append(el("div", { class: "pbx-empty" }, [
         el("div", { class: "pbx-empty-title", text: this.query || ui.tagFilter || ui.badgeFilter ? t("card.empty.search") : t("card.empty.title") }),
@@ -498,7 +550,10 @@ export class Panel {
       ]));
       return;
     }
-    cards.forEach((card, index) => this.listEl.append(this.cardRow(card, index)));
+    // 小列表全量渲染；超过阈值只渲染窗口内的前缀，其余靠 growWindow 增量追加
+    const limit = windowLimit(cards.length, Panel.WINDOW_THRESHOLD, Panel.PAGE, this.renderedLimit);
+    this.renderedLimit = limit;
+    for (let i = 0; i < limit; i++) this.listEl.append(this.cardRow(cards[i], i));
   }
 
   private isFavorited(card: Card): boolean {
@@ -624,17 +679,11 @@ export class Panel {
   }
 
   private bindHoverPreview(row: HTMLElement, card: Card): void {
-    // #5 预览浮层始终限制在面板矩形内，长文内部滚动，不超出插件页面
+    // #5 预览浮层：以指针为锚点，走统一浮层定位器，绝不超出视口；宽度限制在面板内
     const place = (box: HTMLElement, x: number, y: number) => {
-      const rect = this.root.getBoundingClientRect();
-      box.style.maxWidth = `${Math.max(160, rect.width - 16)}px`;
-      box.style.maxHeight = `${Math.max(80, rect.height - 16)}px`;
-      const bw = box.offsetWidth || 360;
-      const bh = box.offsetHeight || 200;
-      const left = Math.min(Math.max(x + 12, rect.left + 8), Math.max(rect.left + 8, rect.right - bw - 8));
-      const top = Math.min(Math.max(y + 12, rect.top + 8), Math.max(rect.top + 8, rect.bottom - bh - 8));
-      box.style.left = `${left}px`;
-      box.style.top = `${top}px`;
+      const panelRect = this.root.getBoundingClientRect();
+      box.style.maxWidth = `${Math.max(200, Math.min(400, panelRect.width - 16))}px`;
+      placePopover(box, new DOMRect(x, y, 0, 0), { gap: 10, bounds: panelRect });
     };
     const cancelHide = () => {
       if (this.hoverHideTimer !== null) { window.clearTimeout(this.hoverHideTimer); this.hoverHideTimer = null; }
@@ -665,7 +714,7 @@ export class Panel {
         place(box, x, y);
         box.style.visibility = "";
         this.hoverCard = box;
-      }, 350);
+      }, 140);
     };
     row.addEventListener("mouseenter", show);
     row.addEventListener("mouseleave", scheduleHide);
@@ -933,6 +982,11 @@ export class Panel {
     const cards = this.currentCards();
     if (!cards[index]) return;
     this.activeIndex = index;
+    // 键盘/程序化选中超出当前窗口时先追加一页，保证目标行存在
+    if (index >= this.renderedLimit) {
+      this.renderedLimit = index + Panel.PAGE;
+      this.renderList();
+    }
     if (insert) this.host.onInsert(cards[index]);
     else {
       const rows = this.listEl.querySelectorAll<HTMLElement>(".pbx-card");
@@ -1004,10 +1058,12 @@ export class Panel {
 
   private onKeydown(ev: KeyboardEvent): void {
     const target = ev.target as HTMLElement | null;
-    const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+    // 搜索框为空时允许 ? 直接打开使用说明，避免“默认焦点在搜索框导致快捷键失效”
+    const searchUsable = target === this.searchInput && !this.searchInput.value;
+    const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable) && !searchUsable;
     if (ev.key === "?" && !typing) {
       ev.preventDefault();
-      openHelpDialog(this.host.t);
+      openHelpDialog(this.host.t, this.latestTag);
       return;
     }
     if (ev.key.startsWith("Arrow") && this.moveFocus(ev.key)) {
@@ -1471,24 +1527,12 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
   setTimeout(() => titleInput.focus(), 0);
 }
 
-export function quickChips(host: PanelHost): HTMLElement | null {
-  const cards = favoriteCards(stateOf(host));
-  if (!cards.length) return null;
-  return el("div", { class: "pbx-chips" }, cards.map((card) =>
-    el("button", {
-      class: "pbx-chip",
-      attrs: { type: "button", title: previewText(card.prompt, 80) },
-      text: card.title,
-      on: { click: () => host.onInsert(card) },
-    })));
-}
-
 export function notify(host: PanelHost, key: string): void {
   toast(host.t(key));
 }
 
-/** 快捷键帮助：列出面板与快捷条里真实生效的按键 */
-export function openHelpDialog(t: Translate): void {
+/** 使用说明：项目地址 + 反馈邮箱 + 快捷键 + 手动更新入口 */
+export function openHelpDialog(t: Translate, latest?: string | null): void {
   const overlay = openOverlay({ label: t("help.title"), onClose: () => undefined });
   const rows: [string, string][] = [
     ["↑ ↓", t("help.move")],
@@ -1499,13 +1543,73 @@ export function openHelpDialog(t: Translate): void {
     ["?", t("help.open")],
     ["Esc", t("help.escape")],
   ];
+  const newer = !!latest && compareVersions(latest, PLUGIN_VERSION_STRING) > 0;
+  const versionTag = newer ? latest! : PLUGIN_VERSION_STRING;
+  const command = `dsh plugin --profile <profile> add dsh-promptbox@github:Mougic/dsh-promptbox#v${versionTag}`;
+
+  const metaRow = (label: string, node: HTMLElement) =>
+    el("div", { class: "pbx-help-row" }, [el("span", { class: "pbx-help-key", text: label }), node]);
+
+  const link = (href: string, text: string, external = true) => el("a", {
+    class: "pbx-link",
+    text,
+    attrs: external ? { href, target: "_blank", rel: "noreferrer noopener" } : { href },
+  });
+
+  // 手动更新：先展开详情，再给 Releases 链接与可复制命令，不自动执行任何脚本
+  const updateBody = el("div", { class: "pbx-help-meta", attrs: { hidden: "" } }, [
+    el("div", { class: "pbx-sub", text: t("help.updateHint") }),
+    el("code", { class: "pbx-code", text: command }),
+    el("div", { class: "pbx-row" }, [
+      link(UPDATE_PAGE, t("help.openReleases")),
+      el("button", {
+        class: "pbx-btn",
+        attrs: { type: "button" },
+        text: t("help.copyCommand"),
+        on: {
+          click: async () => {
+            try {
+              await navigator.clipboard.writeText(command);
+              toast(t("help.copied"));
+            } catch {
+              toast(t("help.copied"));
+            }
+          },
+        },
+      }),
+    ]),
+  ]);
+  const versionLine = el("div", { class: "pbx-sub", text: newer
+    ? `${t("help.currentVersion", { version: PLUGIN_VERSION_STRING })} · ${t("help.latestVersion", { version: versionTag })}`
+    : t("help.currentVersion", { version: PLUGIN_VERSION_STRING }) });
+  const updateBtn = el("button", {
+    class: "pbx-btn",
+    attrs: { type: "button", "aria-expanded": "false" },
+    text: t("help.manualUpdate"),
+    on: {
+      click: () => {
+        const open = updateBody.hidden;
+        updateBody.hidden = !open;
+        updateBtn.setAttribute("aria-expanded", String(open));
+      },
+    },
+  });
+
   overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
     el("div", { class: "pbx-dialog-head", text: t("help.title") }),
-    el("div", { class: "pbx-dialog-body" }, rows.map(([key, desc]) =>
-      el("div", { class: "pbx-help-row" }, [
+    el("div", { class: "pbx-dialog-body" }, [
+      metaRow(t("help.project"), link("https://github.com/Mougic/dsh-promptbox", "github.com/Mougic/dsh-promptbox")),
+      metaRow(t("help.feedback"), link("mailto:542712687@qq.com?subject=PromptBox%20%E5%8F%8D%E9%A6%88", "542712687@qq.com", false)),
+      el("div", { class: "pbx-menu-sep" }),
+      versionLine,
+      updateBtn,
+      updateBody,
+      el("div", { class: "pbx-menu-sep" }),
+      ...rows.map(([key, desc]) => el("div", { class: "pbx-help-row" }, [
         el("kbd", { class: "pbx-kbd", text: key }),
         el("span", { text: desc }),
-      ]))),
+      ])),
+    ]),
     el("div", { class: "pbx-dialog-foot" }, [
       el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("help.close"), on: { click: () => overlay.close() } }),
     ]),

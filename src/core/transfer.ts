@@ -65,11 +65,16 @@ export function exportMarkdown(state, now = Date.now()) {
     if (!cards.length) continue;
     lines.push("## 分类：" + cat.name);
     for (const c of cards) {
-      const md = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
+      const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
+      // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
+      // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
+      // 让正文仍保持可读。常规正文不重复写，避免备份体积翻倍。
+      const ambiguous = c.prompt.split("\n").some((line) => !line.trim() || /^\*\*|^#/.test(line));
+      if (ambiguous) md.prompt = c.prompt;
       lines.push("### " + c.title);
       lines.push("{/* promptbox:card " + encodeMeta(md) + " */}");
-      // 正文首行以【开头或含换行时，外层再加一对定界标记避免与【】正文符号混淆
       lines.push("**输入**：【" + c.prompt + "】");
+      if (ambiguous) lines.push("<!-- promptbox:end -->");
       lines.push("");
     }
   }
@@ -94,11 +99,9 @@ export function parseMarkdown(text) {
   let tagColors: Record<string, string> = {};
   let cat: string | null = null;
   let cur: any = null;
-  let inPrompt = false;
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const ln = i + 1;
     // 文件头元数据：带回徽标颜色，保证导出→导入后配色不丢
     if (!cur && line.includes("promptbox:meta")) {
       const m = line.match(/promptbox:meta\s+([\s\S]*?)\s*\*\//);
@@ -106,8 +109,13 @@ export function parseMarkdown(text) {
       if (meta) tagColors = sanitizeTagColors(meta.tagColors);
       continue;
     }
-    if (line.startsWith("## 分类：")) { cat = line.slice("## 分类：".length).trim(); cur = null; continue; }
-    if (line.startsWith("### ")) {
+    // 正文以元数据为准的卡片：整段正文原样跳过，直到结束标记（正文里可能含 ### / 空行 / ## 分类）
+    if (cur && cur.promptFromMeta) {
+      if (line.includes("promptbox:end")) cur.promptFromMeta = false;
+      continue;
+    }
+    if (line.startsWith("## 分类：") && !(cur && cur.promptOpen)) { cat = line.slice("## 分类：".length).trim(); cur = null; continue; }
+    if (line.startsWith("### ") && !(cur && cur.promptOpen)) {
       const title = line.slice(4).trim();
       cur = { title, categoryId: null, categoryName: cat, prompt: "", tags: [], badges: [], line };
       cur.categoryId = cat;
@@ -128,33 +136,27 @@ export function parseMarkdown(text) {
         cur.order = meta.order;
         cur.createdAt = meta.createdAt;
         cur.updatedAt = meta.updatedAt;
+        // 导出时遇到无法用纯文本表达的正文（空行/行首 #/**），会在元数据里带全量正文
+        if (typeof meta.prompt === "string") { cur.prompt = meta.prompt; cur.promptFromMeta = true; }
       }
       continue;
     }
     if (cur && line.startsWith("**输入**：【")) {
-      // 剥离前缀后，用【】深度计数判定正文边界：起始深度 1（已遇一个【）
-      cur.prompt = line.slice("**输入**：【".length);
-      cur.depth = 1;
-      for (const ch of cur.prompt) {
-        if (ch === "【") cur.depth++;
-        else if (ch === "】") cur.depth--;
-      }
-      if (cur.depth <= 0) {
-        // 深度归零：从尾部剥掉恰好闭合的】及其后的内容（正常为空）
-        cur.prompt = stripClosing(cur.prompt);
-        cur.depth = 0;
+      const rest = line.slice("**输入**：【".length);
+      // 正文结尾判据：下一行为空（导出格式每张卡后必留空行）。
+      // 只有最后一行才可能是正文结尾，用「最后一个 】」剥离，
+      // 这样正文内部/行尾的 】 不会被误当成定界符（旧的深度计数会丢字）。
+      if (cur.promptFromMeta) continue;
+      if (!(lines[i + 1] || "").trim()) {
+        cur.prompt = stripClosing(rest);
       } else {
+        cur.prompt = rest;
         cur.promptOpen = true; // 跨行，继续累积
       }
-      inPrompt = true;
       continue;
     }
-    if (cur && inPrompt && cur.promptOpen && line !== "" && !/^\*\*|^#|^###/.test(line)) {
-      for (const ch of line) {
-        if (ch === "【") cur.depth++;
-        else if (ch === "】") cur.depth--;
-      }
-      if (cur.depth <= 0) {
+    if (cur && cur.promptOpen && !cur.promptFromMeta && line !== "" && !/^\*\*|^#|^###/.test(line)) {
+      if (!(lines[i + 1] || "").trim()) {
         cur.prompt += "\n" + stripClosing(line);
         cur.promptOpen = false;
       } else {

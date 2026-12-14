@@ -74,7 +74,7 @@ npm install
 
 ```bash
 npm run typecheck     # tsc 双配置：host/核心 与 client 分开
-npm test              # 89 项单测 + 性能基准
+npm test              # 142 项单测 + 性能基准
 npm run verify        # manifest / patch / 产物 / id 一致性自检
 ```
 
@@ -104,7 +104,7 @@ git push origin main
 dsh plugin --profile web remove dsh-promptbox
 
 # 2. 重新安装（用 tag 锁定版本，避免拉到不完整的 HEAD）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.6.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v2.7.0
 
 # 3. 完全退出 DSH 再启动（改了 package.json / patch 层必须重启）
 dsh --profile web
@@ -172,7 +172,7 @@ npm install -g pnpm
 
 ```bash
 npm run typecheck       # 类型检查双配置
-npm test                # 89 项单测 + 性能基准
+npm test                # 142 项单测 + 性能基准
 npm run build           # 重建 lib/
 npm run verify          # manifest / patch / 产物 / id 一致性
 git status              # 确认 lib/ 已更新且没有意外文件

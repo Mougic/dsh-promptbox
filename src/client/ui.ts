@@ -1,5 +1,6 @@
 // ui.ts — 无框架的 DOM 小工具：元素构造、图标、浮层（含焦点陷阱）、菜单、Toast
 // 约定：用户内容一律走 textContent / textNode，只有内置静态 SVG 图标使用 innerHTML。
+import { clampPopover } from "./logic.ts";
 
 export const ROOT_MARK = "data-promptbox-root";
 
@@ -177,6 +178,40 @@ export function openOverlay(opts: OverlayOptions): Overlay {
   };
 }
 
+// ---------- 浮层定位：统一解决“弹出后超出视口/边框、点不到” ----------
+// 所有菜单、悬浮预览、下拉都走它：以锚点矩形为参照，优先放下方，越界就翻转，
+// 四边留 8px 安全区，超高时限制高度并内部滚动；resize/scroll 时重定位。
+export function placePopover(el: HTMLElement, rect: DOMRect, opts: { gap?: number; bounds?: DOMRect } = {}): void {
+  const gap = opts.gap ?? 4;
+  const w = el.offsetWidth || el.getBoundingClientRect().width;
+  const h = el.offsetHeight || el.getBoundingClientRect().height;
+  const b = opts.bounds;
+  const pos = clampPopover(
+    { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+    { w, h },
+    { w: document.documentElement.clientWidth, h: document.documentElement.clientHeight },
+    { gap, margin: 8, bounds: b ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : undefined },
+  );
+  el.style.left = `${Math.round(pos.left)}px`;
+  el.style.top = `${Math.round(pos.top)}px`;
+  // 超高时限制高度并允许内部滚动，避免被底边裁掉导致末尾项点不到
+  if (pos.maxHeight) {
+    el.style.maxHeight = `${Math.round(pos.maxHeight)}px`;
+    el.style.overflowY = "auto";
+  }
+}
+
+/** 视口尺寸变化或页面滚动时重定位浮层，返回清理函数 */
+export function watchPopover(el: HTMLElement, reposition: () => void): () => void {
+  const onMove = () => { if (el.isConnected) reposition(); };
+  window.addEventListener("resize", onMove);
+  window.addEventListener("scroll", onMove, true);
+  return () => {
+    window.removeEventListener("resize", onMove);
+    window.removeEventListener("scroll", onMove, true);
+  };
+}
+
 // ---------- 右键式菜单 ----------
 export interface MenuItem {
   label: string;
@@ -200,10 +235,18 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
       on: { click: () => { cleanup(); item.onSelect(); } },
     }));
   }
-  const rect = anchor.getBoundingClientRect();
-  menu.style.left = `${Math.min(rect.left, window.innerWidth - 180)}px`;
-  menu.style.top = `${Math.min(rect.bottom + 4, window.innerHeight - 12)}px`;
   document.body.append(menu);
+  // 浮层限定在所属面板（或对话框）内，避免压到面板外看起来被“裁切”
+  const panelEl = anchor.closest<HTMLElement>(".pbx-panel, .pbx-dialog");
+  const reposition = () => {
+    if (!menu.isConnected) return;
+    placePopover(menu, anchor.getBoundingClientRect(), {
+      gap: 6,
+      bounds: panelEl ? panelEl.getBoundingClientRect() : undefined,
+    });
+  };
+  reposition();
+  const unwatch = watchPopover(menu, reposition);
 
   const onDocClick = (ev: MouseEvent) => {
     if (!menu.contains(ev.target as Node)) cleanup();
@@ -221,6 +264,7 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
     list[next]?.focus();
   };
   function cleanup() {
+    unwatch();
     document.removeEventListener("mousedown", onDocClick, true);
     document.removeEventListener("keydown", onKey, true);
     menu.remove();

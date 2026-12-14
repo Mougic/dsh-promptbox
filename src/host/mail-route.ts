@@ -10,7 +10,8 @@ import {
   MAIL_CONFIG_PATH, MAIL_MAX_BODY, MAIL_PATH,
   validateMailConfig, validateMailPayload, type MailConfig,
 } from "../core/mail.ts";
-import { isLoopbackAddress, isLoopbackHostHeader, isLoopbackOrigin, resolveService } from "./polish-route.ts";
+import { guardRequest, readJsonBody, sendBodyError, sendJson } from "./http-guard.ts";
+import { resolveService } from "./polish-route.ts";
 
 export { MAIL_PATH, MAIL_CONFIG_PATH };
 
@@ -44,32 +45,30 @@ export function installMailRoute(ctx: any): MailRouteInstallResult {
 
 export function createMailHandler() {
   return async (req: IncomingMessage, res: ServerResponse) => {
-    const guard = guardRequest(req, "POST");
-    if (guard) return send(res, guard.status, { code: guard.code });
+    const guard = guardRequest(req, "POST", MAIL_MAX_BODY);
+    if (guard) return sendJson(res, guard.status, { code: guard.code });
 
     let raw: any;
     try {
-      raw = await readBody(req);
+      raw = await readJsonBody(req, MAIL_MAX_BODY);
     } catch (error: any) {
-      return send(res, error && error.code === "TOO_LARGE" ? 413 : 400, {
-        code: error && error.code === "TOO_LARGE" ? "BODY_TOO_LARGE" : "BAD_REQUEST",
-      });
+      return sendBodyError(res, error);
     }
 
     const checked = validateMailPayload(raw);
-    if (!checked.ok) return send(res, 400, { code: checked.code });
+    if (!checked.ok) return sendJson(res, 400, { code: checked.code });
 
     const payload = checked.value;
     let smtp = payload.smtp;
     if (payload.useSaved) {
       const saved = await readConfig();
-      if (!saved) return send(res, 409, { code: "NO_SAVED_CONFIG" });
+      if (!saved) return sendJson(res, 409, { code: "NO_SAVED_CONFIG" });
       smtp = saved.smtp;
     }
-    if (!smtp) return send(res, 400, { code: "BAD_SMTP" });
+    if (!smtp) return sendJson(res, 400, { code: "BAD_SMTP" });
 
     const nodemailer = loadNodemailer();
-    if (!nodemailer) return send(res, 501, { code: "MAIL_UNAVAILABLE" });
+    if (!nodemailer) return sendJson(res, 501, { code: "MAIL_UNAVAILABLE" });
 
     try {
       const transport = nodemailer.createTransport({
@@ -88,9 +87,9 @@ export function createMailHandler() {
         text: payload.text,
         attachments: payload.attachments.map((file) => ({ filename: file.filename, content: file.content, encoding: "base64" })),
       });
-      return send(res, 200, { ok: true });
+      return sendJson(res, 200, { ok: true });
     } catch {
-      return send(res, 502, { code: "SEND_FAILED" });
+      return sendJson(res, 502, { code: "SEND_FAILED" });
     }
   };
 }
@@ -100,13 +99,13 @@ export function createMailHandler() {
 export function createConfigHandler() {
   return async (req: IncomingMessage, res: ServerResponse) => {
     const method = (req.method || "").toUpperCase();
-    const guard = guardRequest(req, method === "GET" ? "GET" : "POST");
-    if (guard) return send(res, guard.status, { code: guard.code });
+    const guard = guardRequest(req, method === "GET" ? "GET" : "POST", MAIL_MAX_BODY);
+    if (guard) return sendJson(res, guard.status, { code: guard.code });
 
     if (method === "GET") {
       const saved = await readConfig();
-      if (!saved) return send(res, 200, { configured: false });
-      return send(res, 200, {
+      if (!saved) return sendJson(res, 200, { configured: false });
+      return sendJson(res, 200, {
         configured: true,
         to: saved.to || "",
         host: saved.smtp.host,
@@ -118,16 +117,14 @@ export function createConfigHandler() {
 
     let raw: any;
     try {
-      raw = await readBody(req);
+      raw = await readJsonBody(req, MAIL_MAX_BODY);
     } catch (error: any) {
-      return send(res, error && error.code === "TOO_LARGE" ? 413 : 400, {
-        code: error && error.code === "TOO_LARGE" ? "BODY_TOO_LARGE" : "BAD_REQUEST",
-      });
+      return sendBodyError(res, error);
     }
     const checked = validateMailConfig(raw);
-    if (!checked.ok) return send(res, 400, { code: checked.code });
+    if (!checked.ok) return sendJson(res, 400, { code: checked.code });
     const ok = await writeConfig(checked.value);
-    return ok ? send(res, 200, { ok: true }) : send(res, 500, { code: "CONFIG_WRITE_FAILED" });
+    return ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { code: "CONFIG_WRITE_FAILED" });
   };
 }
 
@@ -160,52 +157,11 @@ async function writeConfig(config: MailConfig): Promise<boolean> {
 
 // ---------- 公共 ----------
 
-interface Guard { status: number; code: string }
-
-function guardRequest(req: IncomingMessage, method: "GET" | "POST"): Guard | null {
-  if ((req.method || "").toUpperCase() !== method) return { status: 405, code: "METHOD_NOT_ALLOWED" };
-  if (!isLoopbackAddress(req.socket?.remoteAddress)) return { status: 403, code: "FORBIDDEN" };
-  if (!isLoopbackHostHeader(req.headers?.host)) return { status: 403, code: "FORBIDDEN" };
-  if (!isLoopbackOrigin(req.headers?.origin)) return { status: 403, code: "FORBIDDEN" };
-  const len = Number(req.headers?.["content-length"] ?? 0);
-  if (Number.isFinite(len) && len > MAIL_MAX_BODY) return { status: 413, code: "BODY_TOO_LARGE" };
-  return null;
-}
-
 function loadNodemailer(): any {
   try {
     const require = createRequire(import.meta.url);
     return require("nodemailer");
   } catch {
     return null;
-  }
-}
-
-async function readBody(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buf = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Buffer);
-    size += buf.length;
-    if (size > MAIL_MAX_BODY) {
-      const err: any = new Error("BODY_TOO_LARGE");
-      err.code = "TOO_LARGE";
-      throw err;
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (!raw) return {};
-  return JSON.parse(raw);
-}
-
-function send(res: ServerResponse, status: number, body: any) {
-  try {
-    res.statusCode = status;
-    res.setHeader("Content-Type", "application/json; charset=utf-8");
-    res.setHeader("Cache-Control", "no-store");
-    res.end(JSON.stringify(body));
-  } catch {
-    /* 客户端断开时忽略 */
   }
 }

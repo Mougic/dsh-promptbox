@@ -456,8 +456,6 @@ export const PRESET_CARDS: any[] = [
     badges: ["✅ 高频", "质量核对"],
   },
 ];
-export const PRESET_META = { totalCards: 35 };
-
 export const PRESET_IDS = new Set(PRESET_CARDS.map((c) => c.presetId));
 
 /**
