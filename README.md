@@ -24,6 +24,8 @@ dsh --profile web --dump-config | grep dsh-promptbox
 重启 DSH 后，输入框「AI 控制电脑」按钮右侧会出现「提示词」入口；该按钮不存在时自动降级为输入框右上角浮层。
 
 > 从 Git 安装时请带上 tag 或 commit：`pnpm` 对 git 依赖默认不执行构建脚本，本仓库已提交 `lib/` 产物，因此安装过程不需要任何授权；但如果指向分支 HEAD，后续提交可能改变你实际运行的代码。
+>
+> **更新时不要用裸 Git 仓库 URL 重装**（如只填 `https://github.com/Mougic/dsh-promptbox.git`）：已装过同一 URL 时依赖规格没有变化，DSH 安装器会报「无法从依赖变更中确定安装了哪一个包」。更新必须用带版本标签的规格 `dsh-promptbox@github:Mougic/dsh-promptbox#vX.Y.Z`（标签变化才产生依赖变更）；或先卸载旧版再用裸 URL 安装。
 
 ## 安全更新
 

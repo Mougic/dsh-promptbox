@@ -150,6 +150,16 @@ npm install -g pnpm
 
 装完**完全重启 DSH**。
 
+### Q：插件安装失败「无法从依赖变更中确定安装了哪一个包」
+
+用裸 Git 仓库 URL（如 `https://github.com/Mougic/dsh-promptbox.git`）重装已装过的插件时，依赖规格没有变化，DSH 安装器无法从依赖变更判断装了哪个包。改用带版本标签的规格更新（标签变化才产生依赖变更）：
+
+```bash
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.0.0
+```
+
+或先卸载旧版再用裸 URL 安装。装完完全重启 DSH。
+
 ---
 
 ## 文件速查
