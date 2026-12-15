@@ -49,9 +49,28 @@ export interface State {
   dismissedPresetCats?: string[];
 }
 
+/** 邮件自动备份频率：关闭 / 每天 / 每周 / 每月 */
+export type MailAutoFrequency = "off" | "daily" | "weekly" | "monthly";
+
+/** 备份记录（localStorage dsh.prompt-Box.backup.v1） */
+export interface BackupRecord {
+  lastBackupAt: number;
+  lastExportAt: number;
+  lastMdExportAt: number;
+  lastJsonExportAt: number;
+  lastReminderAt: number;
+  exports: Array<{ type: string; at: number }>;
+  /** 邮件自动备份频率，默认 "off" */
+  mailAutoFrequency: MailAutoFrequency;
+  /** 上次邮件备份发送时间戳，0=从未发送 */
+  lastMailBackupAt: number;
+}
+
 export interface UIPrefs {
   activeCategoryId: string;
   tagFilter: string;
+  /** 多标签 AND 筛选（与 tagFilter 同步：tagFilter 保留首个标签兼容旧逻辑） */
+  tagFilters?: string[];
   /** 预置小类（badge）筛选，与 tagFilter 互斥展示 */
   badgeFilter?: string;
   locale: "auto" | "zh" | "en";

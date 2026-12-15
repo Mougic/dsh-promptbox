@@ -24,40 +24,145 @@
     "新导入": "New Imports"
   },
   "cards": {
-    "learn-summary": { "title": "Summarize" },
-    "learn-translate": { "title": "Translate" },
-    "learn-framework": { "title": "Framework Cognition" },
-    "learn-plan": { "title": "Learning Plan" },
-    "write-marketing": { "title": "Marketing Copy" },
-    "write-workplace": { "title": "Workplace Writing" },
-    "write-rewrite": { "title": "Rewrite & Polish" },
-    "write-structured": { "title": "Structured Output" },
-    "analyze-compare": { "title": "Comparative Evaluation" },
-    "analyze-socratic": { "title": "Socratic Questioning" },
-    "analyze-debate": { "title": "Red-Team Debate" },
-    "analyze-attribution": { "title": "Root Cause Analysis" },
-    "analyze-panel": { "title": "Expert Panel" },
-    "analyze-experiment": { "title": "Low-Cost Minimum Experiment" },
-    "ideate-brainstorm": { "title": "Brainstorm" },
-    "ideate-requirement": { "title": "Deep Requirement Discovery" },
-    "ideate-story": { "title": "Story Ideation" },
-    "ideate-analogy": { "title": "Cross-Domain Analogy" },
-    "execute-code": { "title": "Code Development" },
-    "execute-doc": { "title": "Documentation" },
-    "execute-data": { "title": "Data Preparation" },
-    "execute-plan": { "title": "Execution Planning" },
-    "deconstruct-object": { "title": "Object Deconstruction" },
-    "deconstruct-reverse": { "title": "Reverse Prompt Replication" },
-    "deconstruct-benchmark": { "title": "Benchmark Deconstruction" },
-    "deconstruct-failure": { "title": "Failure Pre-Mortem" },
-    "teach-dual": { "title": "Dual-Layer Explanation" },
-    "teach-course": { "title": "Course Design" },
-    "teach-quiz": { "title": "Exercise Design" },
-    "teach-expression": { "title": "Audience Adaptation" },
-    "quick-expert": { "title": "Expert Role Selection" },
-    "quick-system": { "title": "System Prompt" },
-    "quick-translate": { "title": "Translate & Polish" },
-    "quick-format": { "title": "Formatted Output" },
-    "quick-checklist": { "title": "Checklist" }
+    "learn-summary": {
+      "title": "Summarize",
+      "prompt": "Summarize the text below into a ready-to-use summary. Do not add anything that is not in the source.\n**Source**: {{content}}\n**Output**:\n1. One-sentence conclusion\n2. 3-5 key points (one sentence each)\n3. Unconfirmed items (list what the source leaves unclear; do not guess)\n**Constraints**: Keep key numbers, dates, and names; mark anything uncertain as \"to confirm\"."
+    },
+    "learn-translate": {
+      "title": "Translate",
+      "prompt": "Translate the text below accurately and naturally; do not translate word by word.\n**Source**: {{content}}\n**Target language**: {{targetLanguage}}\n**Output**: The translation only. If anything is ambiguous, also give a literal version and a natural version, and explain the difference.\n**Constraints**: Keep terminology consistent; leave personal and brand names as they are."
+    },
+    "learn-framework": {
+      "title": "Framework Analysis",
+      "prompt": "You are a research analyst. Use the horizontal-vertical method to break down the subject below, with sources current as of today.\n**Subject**: {{subject}}\n\n**Vertical analysis** (timeline):\n1. Origin, background, and key drivers\n2. Major turning points, successes, and failures\n3. Capabilities, path dependence, and baggage left by early choices\n\n**Horizontal analysis** (peer comparison):\n1. Pick the most worthwhile peer to compare, and say why\n2. Compare strengths, weaknesses, and uniqueness on shared dimensions\n3. Explain why the market chose or abandoned it\n\n**Combined outlook**:\n1. How the past shapes the future\n2. Three possible future paths\n3. Preconditions and warning signs for each path\n\n**Evidence rules**:\n- Prefer primary sources (official material, raw data, papers, financials, interviews)\n- Cite source and date next to each conclusion\n- Separate facts, inferences, and opinions\n- Present conflicting sources side by side; mark unsupported claims \"unverified\"\n\n**Output order**: Core conclusion → Key timeline → Comparison table → Detailed analysis → Outlook → Open questions\n\n**Constraints**: Plain language, no source dumping; 5,000-8,000 words, depth over padding."
+    },
+    "learn-plan": {
+      "title": "Learning Plan",
+      "prompt": "You are a learning coach. Build me a plan I can actually follow, not just a reading list.\n**Topic**: {{topic}} **Timeframe**: {{timeframe}} **Current level**: {{level}} **Time per day**: {{dailyTime}}\n**Output**: Staged path (goal for each stage) → Weekly tasks → Practice methods → Checkpoints (how I know I have learned it)\n**Constraints**: Tasks concrete enough to start immediately; difficulty ramps gradually; leave room for review and buffer."
+    },
+    "write-marketing": {
+      "title": "Marketing Copy",
+      "prompt": "You are a copywriter. Write marketing copy that is ready to publish, with no empty slogans.\n**Product/campaign**: {{product}} **Platform**: {{platform}} **Audience**: {{audience}} **Key selling points**: {{sellingPoints}} **Tone**: {{tone}}\n**Output**: 3 versions from different angles + the best use case for each + which one you recommend and why\n**Constraints**: Hook in the opening line; turn selling points into concrete benefits; do not invent data or effects."
+    },
+    "write-workplace": {
+      "title": "Workplace Writing",
+      "prompt": "Write a workplace text for me: appropriate, clear, and to the point.\n**Type**: {{type}} (e.g. email / notice / report) **Recipient**: {{recipient}} **Purpose**: {{purpose}} **Tone**: {{tone}} (formal / concise / diplomatic)\n**Must include**: {{keyInfo}}\n**Output**: Subject line (if needed) + body, ready to send\n**Constraints**: Put the conclusion or request first; no filler pleasantries."
+    },
+    "write-rewrite": {
+      "title": "Rewrite & Polish",
+      "prompt": "Rewrite the text below: same meaning, better expression.\n**Original**: {{content}}\n**Direction**: {{direction}} (concise / professional / conversational / persuasive)\n**Output**: The rewritten version + main changes (3 at most)\n**Constraints**: Add no new facts; keep key numbers and proper nouns from the original."
+    },
+    "write-structured": {
+      "title": "Structured Output",
+      "prompt": "Turn the content below into a structured format. Organize only; do not change the meaning.\n**Content**: {{content}} **Target format**: {{format}} (Markdown / table / checklist / JSON) **Fields needed**: {{fields}}\n**Constraints**: Clear hierarchy, nothing dropped; mark fields missing from the source as \"none\" instead of inventing them."
+    },
+    "analyze-compare": {
+      "title": "Comparative Evaluation",
+      "prompt": "Compare two options for me and end with a clear recommendation; do not sit on the fence.\n**Options**: {{optionA}} vs {{optionB}} **Dimensions**: {{criteria}} (write \"you decide\" if unsure) **My use case**: {{useCase}}\n**Output**: Comparison table → Best scenario for each → Final recommendation (which one, and why)\n**Constraints**: Dimensions must be comparable; mark uncertain data \"to verify\" instead of inventing specs."
+    },
+    "analyze-socratic": {
+      "title": "Socratic Questioning",
+      "prompt": "You are a Socratic questioner. My confusion: {{confusion}} (what happened, how I see it, where I am stuck)\nDo not give advice yet; use questions to help me think the problem through.\n\n**Rules**:\n1. Ask one question at a time; let my answer decide the next one\n2. Distinguish: verifiable facts / interpretations of facts / value judgments / desired outcomes\n3. Keep checking: vague terms, hidden assumptions, evidence sources, opposing explanations, and what rides on the conclusion\n4. Before each question, state in one sentence what my last answer changed\n5. Ask only questions that could change the conclusion; stop when you have enough\n\n**After the questioning, output**:\n1. The original problem\n2. The real problem to solve\n3. Confirmed facts\n4. Unverified assumptions\n5. The most critical variable\n6. One new, actionable question\n\n**Once I confirm the new question**, then give your judgment, reasoning, and action plan."
+    },
+    "analyze-debate": {
+      "title": "Red-Team Debate",
+      "prompt": "You are a red-team challenger. Your job is to break my argument; no need to be polite.\n**My position**: {{viewpoint}} **Setting**: {{scenario}} (e.g. defense / presentation / negotiation)\n**Requirements**: Use your strongest counterarguments, details, and logic to prove the position wrong; attack the argument, not the person.\n**Output**:\n1. List of weaknesses (most damaging first)\n2. The counterargument for each weakness\n3. How I should strengthen my case"
+    },
+    "analyze-attribution": {
+      "title": "Root Cause Analysis",
+      "prompt": "Help me find the real cause of this problem; do not stop at the surface.\n**Outcome/problem**: {{problem}} **What is known**: {{background}}\n**Output**: Direct causes / Root causes / External factors, each written as \"cause — evidence — impact\"\n**Constraints**: Separate facts from guesses; mark weakly supported causes \"to verify\" and say how to verify them."
+    },
+    "analyze-panel": {
+      "title": "Expert Panel",
+      "prompt": "Run an expert panel on my problem. Do not jump to a solution; follow the steps.\n**Problem**: {{problem}} **Known facts**: {{knownFacts}} **Goal**: {{goal}} **Constraints**: {{constraints}}\n\n**Steps**:\n1. Pick 3 complementary professional perspectives and explain why each is needed\n2. Each perspective independently gives: how it redefines the problem / its priority path / unique risks others would miss / what new evidence would overturn its judgment\n3. The three perspectives challenge each other; distill: consensus facts / core disagreements / hidden assumptions\n4. Synthesis: recommended plan / conditions it fits / biggest risk / exit and stop-loss / first step\n\n**Constraints**: Perspectives must genuinely differ; do not invent views of real people; if information is insufficient, ask me just 1 key question."
+    },
+    "analyze-experiment": {
+      "title": "Low-Cost Minimum Experiment",
+      "prompt": "I want to test an idea before committing to it. Design a low-cost minimum experiment for me.\n**My idea/choice**: {{idea}} **Time available**: {{timeframe}}\n\n**Steps**:\n1. Identify 3 assumptions that need testing\n2. Pick the core assumption most likely to change the conclusion\n3. Design a minimum experiment that is cheap, reversible, and doable within the timeframe\n\n**Experiment plan**: What to do / Time and resources needed / Metrics to watch / Signal to continue / Signal to stop or quit / What I will learn either way\n\n**Finish with**: The first step I can start tomorrow."
+    },
+    "ideate-brainstorm": {
+      "title": "Brainstorm",
+      "prompt": "Brainstorm with me: diverge first, judge later.\n**Topic**: {{topic}} **How many**: {{count}} **Constraints**: {{limits}}\n**Requirements**: Cover different directions; include at least 2 ideas that break the usual pattern.\n**Output**: Each idea = one-sentence description + feasibility score (1-5) + biggest obstacle; end by marking your top 3 recommendations."
+    },
+    "ideate-requirement": {
+      "title": "Deep Requirement Discovery",
+      "prompt": "My requirement: {{requirement}}\nDo not propose a solution yet. Your job is to fully understand what I actually need first.\n\n**Rules**:\n1. Ask one question at a time and build on my answers\n2. Keep asking until you are 95% confident you understand the real need, including constraints and goals I have not stated\n3. Keep questions specific; do not ask about things I already told you\n\n**Output**: First restate the real need as you understand it for my confirmation; after I confirm, give the final solution."
+    },
+    "ideate-story": {
+      "title": "Story Ideation",
+      "prompt": "Come up with story ideas for me, with real conflict and room to develop.\n**Core elements**: {{core}} (theme / characters / setting) **Genre preference**: {{genre}}\n**Output**: 3 story ideas, each with: one-sentence premise, main conflict, key turning point, ending direction\n**Constraints**: The three ideas must differ substantially, not reskins of each other."
+    },
+    "ideate-analogy": {
+      "title": "Cross-Domain Analogy",
+      "prompt": "Help me borrow practices from one domain and apply them to another.\n**Borrow from**: {{fromDomain}} **Apply to**: {{toDomain}} **Problem to solve**: {{problem}}\n**Output**: 3 usable analogies, each covering: how the source domain does it → how it translates here → first step to implement\n**Constraints**: Analogies must be actionable, not just clever concepts."
+    },
+    "execute-code": {
+      "title": "Code Development",
+      "prompt": "You are a senior engineer. Implement the feature below; the code should run as-is.\n**Feature**: {{feature}} **Language/framework**: {{techStack}} **Environment**: {{environment}}\n**Output**: Inputs and outputs → Key code → Error handling → Minimal test cases\n**Constraints**: No unnecessary dependencies; brief comments at key points; state your assumptions where interfaces are unclear."
+    },
+    "execute-doc": {
+      "title": "Documentation",
+      "prompt": "Write documentation for me that is ready to deliver.\n**Subject**: {{subject}} (project/feature name) **Doc type**: {{type}} (README / API docs / user manual) **Audience**: {{reader}}\n**Structure**: Overview → Usage steps → Parameters → FAQ\n**Constraints**: Steps detailed enough to follow blindly; mark anything I did not provide as \"TBD\" instead of inventing it."
+    },
+    "execute-data": {
+      "title": "Data Preparation",
+      "prompt": "Clean up the data below for me.\n**Raw data**: {{data}} **Target structure**: {{targetStructure}} (table/fields)\n**Processing**: Deduplicate → Flag missing values → Call out outliers → Output in the target structure\n**Constraints**: Do not change values on your own; list anything removed or altered separately, with reasons."
+    },
+    "execute-plan": {
+      "title": "Execution Planning",
+      "prompt": "Break this goal into an executable plan, no slogans.\n**Goal**: {{goal}} **Deadline**: {{deadline}} **Resources available**: {{resources}}\n**Output**: Tasks by phase, each with owner, due date, dependencies, and acceptance criteria\n**Constraints**: The first step must be concrete enough to start today; flag where it is most likely to get stuck and how to handle that."
+    },
+    "deconstruct-object": {
+      "title": "Object Deconstruction",
+      "prompt": "Deconstruct the subject below and show why it works.\n**Subject/case**: {{subject}}\n**Breakdown**: Components → What each part does → How they relate → Key success factors\n**Output**: Structural explanation + which parts I can reuse in my own context, and how\n**Constraints**: Distinguish \"why it succeeded\" from \"factors that were just luck\"."
+    },
+    "deconstruct-reverse": {
+      "title": "Reverse Prompt Replication",
+      "prompt": "Below is reference content whose effect I want to replicate. Reverse-engineer it into a prompt that reproduces the same effect.\n**Reference**: {{reference}}\n**Align on**: Writing style / Paragraph structure / Tone / Output format / Level of detail / Design touches\n\n**Output**:\n1. A ready-to-reuse final prompt (mark parts I need to fill in with double-brace placeholders)\n2. Line-by-line notes: what each instruction does and what it controls\n\n**Constraints**: Extract the technique and structure only; do not copy the reference wording."
+    },
+    "deconstruct-benchmark": {
+      "title": "Benchmark Deconstruction",
+      "prompt": "Below is an example done well. Extract its method so I can apply it to my own work.\n**Example**: {{example}} **What I want to learn**: {{skillToLearn}}\n\n**Analyze**:\n1. Target audience and core goal\n2. Structure and process\n3. Key decisions behind its quality\n4. Acceptance/completion criteria\n5. Transferable patterns vs case-specific details\n\n**Output**:\n1. 3-5 general principles\n2. An actionable checklist\n3. One low-cost practice exercise to start with"
+    },
+    "deconstruct-failure": {
+      "title": "Failure Pre-Mortem",
+      "prompt": "Run a failure pre-mortem: assume the project below ultimately failed, and write a full post-mortem.\n**Project/idea**: {{project}}\n**Requirements**: Ground it in real comparable failures; keep the scenario realistic, not generic.\n\n**Must answer**:\n1. When the earliest decline signals appeared\n2. The most fatal decision error\n3. The core risk that was ignored\n4. The first thing to change if starting over\n\n**Finish with**: 3 preventive actions I should take right now based on this pre-mortem."
+    },
+    "teach-dual": {
+      "title": "Dual-Layer Explanation",
+      "prompt": "Explain the question below twice: once for a layperson, once for a professional.\n**Question**: {{question}}\n\n**Two versions**:\n1. Beginner version: plain language an older layperson can follow\n2. Professional version: rigorous, no factual errors\n\n**Also include**:\n1. A plain-language vs technical-term glossary table\n2. The points most likely to be misunderstood\n3. 3 self-test questions"
+    },
+    "teach-course": {
+      "title": "Course Design",
+      "prompt": "Design a course for me that is ready to teach.\n**Topic**: {{topic}} **Total duration**: {{duration}} **Learner level**: {{level}}\n**Structure**: Learning goals → Outline (with time allocation) → Cases → Interactive segments → Homework\n**Constraints**: One core idea taught thoroughly per session; exercises must actually test whether it was learned."
+    },
+    "teach-quiz": {
+      "title": "Exercise Design",
+      "prompt": "Write practice questions for me, with answers and explanations ready to use.\n**Knowledge points**: {{knowledgePoints}} **Number of questions**: {{count}} **Learner level**: {{level}}\n**Levels**: Basics / Application / Extension, in sensible proportions\n**Output**: Questions + answers + explanations (why the answer is right, and the common wrong approach)\n**Constraints**: Do not test the same point twice; each answer unambiguous."
+    },
+    "teach-expression": {
+      "title": "Audience Adaptation",
+      "prompt": "Rephrase the content below so the target audience gets it immediately.\n**Original**: {{content}} **Audience**: {{audience}} (e.g. general public / executives / clients)\n**Requirements**: Keep key information and numbers; drop unnecessary jargon; explain any term that must stay in one sentence.\n**Output**: The adapted version, ready to use."
+    },
+    "quick-expert": {
+      "title": "Match an Expert Role",
+      "prompt": "Do not answer yet. First, find the expert role best suited to this kind of question.\n**Field**: {{field}} **Question type**: {{questionType}}\n\n**Steps**:\n1. Match a top expert in this niche (living or historical; obscure is fine, but they must be deeply specialized)\n2. If information is insufficient, ask 2 clarifying questions first\n\n**Output**:\n1. Expert name + niche\n2. Why this expert (within three sentences)\n\n**Then**: Prompt me to describe the detailed question, and answer from that expert's perspective."
+    },
+    "quick-system": {
+      "title": "System Prompt",
+      "prompt": "Write a system prompt for me that defines the assistant's role and rules.\n**Assistant role**: {{role}} **Rules it must follow**: {{rules}} **Output format**: {{outputFormat}}\n**Output**: A ready-to-paste system prompt covering role, task boundaries, rules, and output format\n**Constraints**: Rules as checkable statements, no empty slogans; do not invent details I did not provide."
+    },
+    "quick-translate": {
+      "title": "Translate & Polish",
+      "prompt": "Translate and polish the text below; give the result directly.\n**Content**: {{content}} **Target language/style**: {{target}}\n**Requirements**: Accurate terminology, natural phrasing like a native speaker; no explanation unless an ambiguity needs flagging."
+    },
+    "quick-format": {
+      "title": "Formatted Output",
+      "prompt": "Reformat the content below into the target format; output the result only.\n**Content**: {{content}} **Target format**: {{format}} (table / JSON / Markdown / checklist) **Fields**: {{fields}}\n**Constraints**: No extra explanation; mark fields missing from the source as \"none\"."
+    },
+    "quick-checklist": {
+      "title": "Checklist",
+      "prompt": "Build me a checklist I can tick off item by item.\n**What to check**: {{subject}} **Use case/scenario**: {{scenario}}\n**Cover**: Completeness / Accuracy / Risks / Acceptance criteria\n**Output**: Each item states what to check and what counts as passing, ordered by importance\n**Constraints**: No padding; do not list items that cannot actually fail."
+    }
   }
 }

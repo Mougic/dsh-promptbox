@@ -223,11 +223,11 @@ test("属性：软删/恢复/保留期清理的可见性", () => {
       assert.ok(back && !back.deletedAt, `#${k} 恢复后不再是删除态`);
       assert.ok(visibleCards(store.state as any, { categoryId: "cat_all", query: "", tag: "" }).some((c) => c.id === doomed[0]), `#${k} 恢复后可见`);
     }
-    // 保留期：30 天内不动，超过 30 天才清
+    // 保留期：90 天内不动，超过 90 天才清
     const now = Date.now();
-    for (const c of store.state.cards) if (c.deletedAt) c.deletedAt = now - 10 * 86400000;
-    assert.equal(store.purgeExpiredDeleted(now), 0, `#${k} 10 天不清理`);
-    for (const c of store.state.cards) if (c.deletedAt) c.deletedAt = now - 31 * 86400000;
+    for (const c of store.state.cards) if (c.deletedAt) c.deletedAt = now - 89 * 86400000;
+    assert.equal(store.purgeExpiredDeleted(now), 0, `#${k} 89 天不清理`);
+    for (const c of store.state.cards) if (c.deletedAt) c.deletedAt = now - 91 * 86400000;
     const expired = store.state.cards.filter((c) => c.deletedAt).length;
     assert.equal(store.purgeExpiredDeleted(now), expired, `#${k} 过期已删卡全清`);
     assert.equal(store.state.cards.filter((c) => c.deletedAt).length, 0, `#${k} 清理后无残留`);

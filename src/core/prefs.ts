@@ -2,6 +2,9 @@
 // 两个 localStorage 键的读写唯一入口；环境无关，StorageLike 注入便于单测。
 
 import { LIMITS } from "./store.ts";
+import type { MailAutoFrequency } from "./types.ts";
+
+export type { MailAutoFrequency, BackupRecord } from "./types.ts";
 
 export const UI_KEY = "dsh.prompt-Box.ui.v1";
 export const BACKUP_KEY = "dsh.prompt-Box.backup.v1";
@@ -77,7 +80,27 @@ export function defaultBackupRecord() {
     lastJsonExportAt: 0,
     lastReminderAt: 0, // 上次提醒时间（提醒节奏判定用）
     exports: [], // ≤ 12 条
+    mailAutoFrequency: "off", // 邮件自动备份频率，默认关闭
+    lastMailBackupAt: 0, // 上次邮件备份发送时间，0=从未发送
   };
+}
+
+const MAIL_AUTO_INTERVAL_MS: Record<Exclude<MailAutoFrequency, "off">, number> = {
+  daily: 86400000,
+  weekly: 7 * 86400000,
+  monthly: 30 * 86400000,
+};
+
+/**
+ * 邮件自动备份是否到期（纯函数）。
+ * off 恒 false；从未发送（lastSentAt<=0）且频率非 off 时 true（首次开启即到期）；
+ * daily 间隔>=1 天、weekly>=7 天、monthly>=30 天到期。
+ */
+export function mailBackupDue(freq: MailAutoFrequency, lastSentAt: number, now: number): boolean {
+  const interval = MAIL_AUTO_INTERVAL_MS[freq as Exclude<MailAutoFrequency, "off">];
+  if (!interval) return false; // off 或未知频率
+  if (!lastSentAt || lastSentAt <= 0 || !Number.isFinite(lastSentAt)) return true;
+  return now - lastSentAt >= interval;
 }
 
 export function recordExport(storage, rec, type, now = Date.now()) {

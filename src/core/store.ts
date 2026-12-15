@@ -20,7 +20,7 @@ export const LIMITS = {
   searchHistory: 10,
   dismissedPresets: 200,
   capacityWarnRatio: 0.8,
-  retentionDays: 30,
+  retentionDays: 90, // 最近删除保留期（天）：超过后自动清理
 } as const;
 
 let uid = 0;
@@ -385,7 +385,7 @@ export class Store {
     }
   }
 
-  // 超过保留期的已删卡自动清理（规格 3.6：保留 30 天）
+  // 超过保留期的已删卡自动清理（规格 3.6：保留 90 天）
   purgeExpiredDeleted(now = Date.now()) {
     const deadline = now - LIMITS.retentionDays * 24 * 3600 * 1000;
     const expired = this.state.cards.filter((c) => c.deletedAt && c.deletedAt < deadline);

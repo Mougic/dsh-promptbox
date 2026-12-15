@@ -38,10 +38,10 @@ test("dismissedPresetIds 上限 200 LRU", () => {
   assert.ok(store.state.dismissedPresetIds.includes("p259"));
 });
 
-test("30 天自动清理已删卡", () => {
+test("90 天自动清理已删卡", () => {
   const store = newStore();
   const c = store.addCard({ title: "旧卡", prompt: "p" });
-  store.state.cards.find((x) => x.id === c.id).deletedAt = Date.now() - 31 * 24 * 3600 * 1000;
+  store.state.cards.find((x) => x.id === c.id).deletedAt = Date.now() - 91 * 24 * 3600 * 1000;
   const n = store.purgeExpiredDeleted();
   assert.equal(n, 1);
   assert.equal(store.state.cards.find((x) => x.id === c.id), undefined);

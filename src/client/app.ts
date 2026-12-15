@@ -4,19 +4,19 @@ import { bootstrapState, bootstrapUI, PLUGIN_VERSION } from "../core/bootstrap.t
 import type { Card, UIPrefs } from "../core/types.ts";
 import { KEYS, type Store } from "../core/store.ts";
 import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown, sanitizeTagColors } from "../core/transfer.ts";
-import { defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive } from "../core/prefs.ts";
+import { BACKUP_KEY, defaultBackupRecord, loadBackupRecord, mailBackupDue, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive, type MailAutoFrequency } from "../core/prefs.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
 import { MAIL_CONFIG_PATH, MAIL_PATH, isEmail, type SmtpSettings } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
-import { resolveLocale } from "./logic.ts";
+import { extractVariables, fillVariables, formatTime, resolveLocale } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
 import {
   ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findComposerGroup, findCopyButton, insertIntoComposer, readMessageText, type Composer,
 } from "./dom.ts";
 import { Panel, ALL_VIEW, DELETED_VIEW, openBackupDialog, openEditorDialog, quickStrip, type PanelHost } from "./views.ts";
-import { confirmDialog, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
+import { appleSelect, appleToggle, confirmDialog, dialogHead, el, icon, openOverlay, toast, type ToastOptions } from "./ui.ts";
 
 const ENTRY_ID = "promptbox-entry";
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -102,7 +102,8 @@ export class App {
       markBackupReminded(this.storage, rec);
     }
     this.ensureMonthlySnapshot();
-    // #21 最近删除：超过 30 天的条目自动清理
+    void this.checkMailAutoBackup();
+    // 最近删除：超过 90 天的条目自动清理
     const purged = this.store.purgeExpiredDeleted();
     if (purged) toast(this.t("toast.purged", { count: purged }));
   }
@@ -216,7 +217,8 @@ export class App {
         onBackupView: () => this.openBackups(),
         onOpenPanel: () => this.openPanel(),
         onReload: () => this.rebuild(),
-        onEdit: (card) => this.openEditor(card),
+        onEdit: (card, opts) => this.openEditor(card, opts),
+        onInsertText: (card, text) => { void this.insertText(card, text); },
         toast: (msg, opts) => this.notify(msg, opts),
       };
     }
@@ -322,7 +324,7 @@ export class App {
       copyButton.focus();
     });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
-      el("div", { class: "pbx-dialog-head", text: t("update.title") }),
+      dialogHead(t("update.title"), t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body" }, [
         el("p", { class: "pbx-sub", text: t("update.current", { version: PLUGIN_VERSION_STRING }) }),
         el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("update.target") }), targetInput]),
@@ -373,7 +375,7 @@ export class App {
         click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); },
       },
       dataset: { promptboxRoot: "" },
-    }, [el("span", { class: "pbx-entry-icon", text: "💡", attrs: { "aria-hidden": "true" } }), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
+    }, [el("span", { class: "pbx-entry-icon", attrs: { "aria-hidden": "true" } }, [icon("sparkle")]), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
     button.dataset.promptboxRoot = "";
 
     const anchor = this.doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]')
@@ -458,7 +460,8 @@ export class App {
       onImport: () => this.importFlow(),
       onBackupView: () => this.openBackups(),
       onReload: () => this.rebuild(),
-      onEdit: (card) => this.openEditor(card),
+      onEdit: (card, opts) => this.openEditor(card, opts),
+      onInsertText: (card, text) => { void this.insertText(card, text); },
       toast: (msg, opts) => this.notify(msg, opts),
     };
   }
@@ -488,6 +491,7 @@ export class App {
     view = new Panel(host);
     this.panel = { overlay, view };
     overlay.content(view.root);
+    void this.checkMailAutoBackup();
     void this.checkUpdate((tag) => view?.setUpdate(tag));
     setTimeout(() => view?.focusSearch(), 0);
   }
@@ -508,16 +512,28 @@ export class App {
 
   // ---------- 填入输入框 ----------
   private async insertCard(card: Card, opts: { keepFocus?: boolean } = {}): Promise<void> {
+    return this.insertText(card, card.prompt || card.title, opts);
+  }
+
+  /** 填入文本：含 {{变量}} 先弹窗填充（取消则不填），再走替换/追加决策 */
+  private async insertText(card: Card, rawText: string, opts: { keepFocus?: boolean } = {}): Promise<void> {
     const composer = findComposer(this.doc);
     if (!composer) {
       this.notify(this.t("toast.composerMissing"));
       return;
     }
+    let text = rawText;
+    const vars = extractVariables(text);
+    if (vars.length) {
+      const values = await this.askVariables(vars);
+      if (!values) return;
+      text = fillVariables(text, values);
+    }
     const mode = opts.keepFocus
       ? (composerIsEmpty(composer) ? "replace" : "append")
       : await this.decideInsertMode(composer);
     if (!mode) return;
-    const ok = insertIntoComposer(composer, card.prompt || card.title, mode);
+    const ok = insertIntoComposer(composer, text, mode);
     if (!ok.ok) {
       this.notify(this.t("toast.insertFail"));
       return;
@@ -541,11 +557,69 @@ export class App {
     return this.askDraftConflict();
   }
 
+  /** 变量填充弹窗：全部填完才能填入，取消/Esc 不填入也不计次 */
+  private askVariables(vars: string[]): Promise<Record<string, string> | null> {
+    const t = this.t;
+    return new Promise((resolve) => {
+      let settled = false;
+      const overlay = openOverlay({
+        label: t("var.title"),
+        onClose: () => { if (!settled) resolve(null); },
+      });
+      const inputs = vars.map((name) => {
+        const input = el("input", {
+          class: "pbx-input",
+          attrs: { type: "text", placeholder: name, "aria-label": name },
+        }) as HTMLInputElement;
+        return { name, input };
+      });
+      const error = el("div", { class: "pbx-error" });
+      const finish = (value: Record<string, string> | null) => {
+        settled = true;
+        resolve(value);
+        overlay.close();
+      };
+      const submit = () => {
+        const values: Record<string, string> = {};
+        for (const { name, input } of inputs) {
+          if (!input.value.trim()) {
+            error.textContent = t("var.required");
+            input.focus();
+            return;
+          }
+          values[name] = input.value;
+        }
+        finish(values);
+      };
+      for (const { input } of inputs) {
+        input.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+        });
+      }
+      overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+        dialogHead(t("var.title"), t("edit.close"), () => finish(null)),
+        el("div", { class: "pbx-dialog-body" }, [
+          el("p", { class: "pbx-sub", text: t("var.hint") }),
+          ...inputs.map(({ name, input }) => el("div", { class: "pbx-var-field" }, [
+            el("label", { class: "pbx-label", text: name }),
+            input,
+          ])),
+          error,
+        ]),
+        el("div", { class: "pbx-dialog-foot" }, [
+          el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => finish(null) } }),
+          el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("var.fill"), on: { click: submit } }),
+        ]),
+      ]));
+      setTimeout(() => inputs[0]?.input.focus(), 0);
+    });
+  }
+
   // 输入框已有内容：询问追加/替换（含「本次会话不再询问」，5 分钟内复用）
   private askDraftConflict(): Promise<"replace" | "append" | null> {
     return new Promise((resolve) => {
       let settled = false;
-      const remember = el("input", { attrs: { type: "checkbox" } });
+      const remember = appleToggle({ label: this.t("draft.noMoreAsk"), checked: false });
       const overlay = openOverlay({
         label: this.t("draft.conflictTitle"),
         onClose: () => {
@@ -564,10 +638,10 @@ export class App {
         overlay.close();
       };
       const dialog = el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
-        el("div", { class: "pbx-dialog-head", text: this.t("draft.conflictTitle") }),
+        dialogHead(this.t("draft.conflictTitle"), this.t("edit.close"), () => overlay.close()),
         el("div", { class: "pbx-dialog-body" }, [
           el("p", { class: "pbx-sub", text: this.t("draft.conflictBody") }),
-          el("label", { class: "pbx-row" }, [remember, el("span", { text: this.t("draft.noMoreAsk") })]),
+          remember.root,
         ]),
         el("div", { class: "pbx-dialog-foot" }, [
           el("button", { class: "pbx-btn", attrs: { type: "button" }, text: this.t("draft.cancel"), on: { click: () => overlay.close() } }),
@@ -579,7 +653,7 @@ export class App {
     });
   }
 
-  private openEditor(card: Card | null): void {
+  private openEditor(card: Card | null, opts: { askOnceOrTemplate?: boolean } = {}): void {
     openEditorDialog(
       {
         t: this.t,
@@ -597,8 +671,9 @@ export class App {
           saveUI(this.storage, this.ui);
         },
         onClosed: () => this.panel?.view.render(),
+        onUseOnce: (usedCard, text) => { void this.insertText(usedCard, text); },
       },
-      { card, titleKey: card ? "edit.title.edit" : "edit.title.add" },
+      { card, titleKey: card ? "edit.title.edit" : "edit.title.add", askOnceOrTemplate: opts.askOnceOrTemplate },
       () => this.panel?.view.render(),
     );
   }
@@ -715,10 +790,9 @@ export class App {
     const portInput = el("input", { class: "pbx-input", attrs: { type: "number", placeholder: "465", "aria-label": t("mail.smtpPort") } }) as HTMLInputElement;
     const userInput = el("input", { class: "pbx-input", attrs: { type: "email", placeholder: t("mail.smtpUser"), "aria-label": t("mail.smtpUser") } }) as HTMLInputElement;
     const passInput = el("input", { class: "pbx-input", attrs: { type: "password", placeholder: t("mail.smtpPass"), "aria-label": t("mail.smtpPass") } }) as HTMLInputElement;
-    const secureInput = el("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
-    const rememberInput = el("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
-    const useSavedInput = el("input", { attrs: { type: "checkbox" } }) as HTMLInputElement;
-    const presetSelect = el("select", { class: "pbx-input", attrs: { "aria-label": t("mail.preset") } }) as HTMLSelectElement;
+    const secureToggle = appleToggle({ label: t("mail.secure"), checked: true });
+    const rememberToggle = appleToggle({ label: t("mail.remember"), checked: false });
+    const useSavedToggle = appleToggle({ label: t("mail.useSaved"), checked: false });
     const status = el("div", { class: "pbx-error", attrs: { role: "status" } });
     const sendBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("mail.send") });
     const testBtn = el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("mail.test") });
@@ -727,7 +801,6 @@ export class App {
     const field = (label: string, control: HTMLElement) => el("div", { class: "pbx-field" }, [
       el("label", { class: "pbx-label", text: label }), control,
     ]);
-    const row = (label: string, control: HTMLElement) => el("label", { class: "pbx-row pbx-check" }, [control, el("span", { text: label })]);
 
     // 常见服务商预设：只填服务器信息，授权码始终由用户输入
     const presets = [
@@ -738,47 +811,64 @@ export class App {
       { value: "outlook", label: "Outlook", host: "smtp.office365.com", port: "587", secure: false },
       { value: "custom", label: t("mail.presetCustom"), host: "", port: "", secure: true },
     ];
-    for (const item of presets) {
-      presetSelect.append(el("option", { text: item.label, attrs: { value: item.value } }));
-    }
-    const preset = presets[0];
-    presetSelect.value = preset.value;
-    hostInput.value = preset.host;
-    portInput.value = preset.port;
-    secureInput.checked = preset.secure;
-    presetSelect.addEventListener("change", () => {
-      const item = presets.find((p) => p.value === presetSelect.value);
-      if (!item || item.value === "custom") return;
-      hostInput.value = item.host;
-      portInput.value = item.port;
-      secureInput.checked = item.secure;
+    const presetSelect = appleSelect({
+      label: t("mail.preset"),
+      options: presets.map((item) => ({ value: item.value, label: item.label })),
+      value: "qq",
+      onChange: (value) => {
+        const item = presets.find((preset) => preset.value === value);
+        if (!item || item.value === "custom") return;
+        hostInput.value = item.host;
+        portInput.value = item.port;
+        secureToggle.setChecked(item.secure);
+      },
     });
+    hostInput.value = presets[0].host;
+    portInput.value = presets[0].port;
 
-    const savedBox = el("div", { class: "pbx-field" }, [
-      row(t("mail.useSaved"), useSavedInput),
-      savedHint,
-    ]);
+    // 自动发送频率：存备份记录，默认关闭
+    const rec0 = loadBackupRecord(this.storage);
+    const autoSelect = appleSelect({
+      label: t("mail.autoFreq"),
+      options: [
+        { value: "off", label: t("mail.autoOff") },
+        { value: "daily", label: t("mail.autoDaily") },
+        { value: "weekly", label: t("mail.autoWeekly") },
+        { value: "monthly", label: t("mail.autoMonthly") },
+      ],
+      value: rec0.mailAutoFrequency || "off",
+      onChange: (value) => {
+        const rec = loadBackupRecord(this.storage);
+        rec.mailAutoFrequency = value as MailAutoFrequency;
+        try { this.storage.setItem(BACKUP_KEY, JSON.stringify(rec)); } catch { /* 忽略 */ }
+      },
+    });
+    const autoLast = el("p", { class: "pbx-sub", text: rec0.lastMailBackupAt
+      ? t("mail.autoLast", { time: formatTime(rec0.lastMailBackupAt, this.locale) })
+      : t("mail.autoNever") });
+
+    const savedBox = el("div", { class: "pbx-field" }, [useSavedToggle.root, savedHint]);
     const manualBox = el("div", {}, [
-      field(t("mail.preset"), presetSelect),
+      field(t("mail.preset"), presetSelect.root),
       el("div", { class: "pbx-row pbx-mail-grid" }, [
         field(t("mail.smtpHost"), hostInput),
         field(t("mail.smtpPort"), portInput),
       ]),
       field(t("mail.smtpUser"), userInput),
       field(t("mail.smtpPass"), passInput),
-      row(t("mail.secure"), secureInput),
-      row(t("mail.remember"), rememberInput),
+      secureToggle.root,
+      rememberToggle.root,
       el("p", { class: "pbx-sub", text: t("mail.passHint") }),
     ]);
 
     let saved: { configured: boolean; to?: string; host?: string; port?: number; secure?: boolean; user?: string } = { configured: false };
     const syncMode = () => {
-      const useSaved = saved.configured && useSavedInput.checked;
+      const useSaved = saved.configured && useSavedToggle.checked;
       savedBox.style.display = saved.configured ? "" : "none";
       manualBox.style.display = useSaved ? "none" : "";
     };
     syncMode();
-    useSavedInput.addEventListener("change", syncMode);
+    useSavedToggle.root.addEventListener("click", () => setTimeout(syncMode, 0));
 
     // 读取宿主已保存的发件设置：只拿账号信息，授权码不出宿主
     void (async () => {
@@ -792,10 +882,10 @@ export class App {
         hostInput.value = String(data.host || "");
         portInput.value = data.port ? String(data.port) : "";
         userInput.value = String(data.user || "");
-        secureInput.checked = data.secure !== false;
-        rememberInput.checked = true;
+        secureToggle.setChecked(data.secure !== false);
+        rememberToggle.setChecked(true);
         if (data.to) toInput.value = String(data.to);
-        useSavedInput.checked = true;
+        useSavedToggle.setChecked(true);
       } catch {
         /* 配置接口不可用：保留手动填写 */
       } finally {
@@ -806,7 +896,7 @@ export class App {
     const setBusy = (busy: boolean) => {
       sendBtn.disabled = busy;
       testBtn.disabled = busy;
-      presetSelect.disabled = busy;
+      presetSelect.setDisabled(busy);
     };
 
     const runSend = async (test: boolean) => {
@@ -816,57 +906,43 @@ export class App {
         toInput.focus();
         return;
       }
-      const useSaved = saved.configured && useSavedInput.checked;
+      const useSaved = saved.configured && useSavedToggle.checked;
       const smtp: SmtpSettings | undefined = useSaved ? undefined : {
         host: hostInput.value.trim(),
         port: Number(portInput.value),
-        secure: secureInput.checked,
+        secure: secureToggle.checked,
         user: userInput.value.trim(),
-        pass: passInput.value,
+        pass: passInput.value.replace(/\s+/g, ""),
       };
       if (!useSaved && (!smtp || !smtp.host || !smtp.user || !smtp.pass || !Number.isInteger(smtp.port))) {
         status.textContent = t("mail.badSmtp");
         return;
       }
+      if (smtp && ((smtp.port === 465 && !smtp.secure) || (smtp.port === 587 && smtp.secure))) {
+        status.textContent = t("mail.errTlsCombo");
+        return;
+      }
       setBusy(true);
       status.textContent = t(test ? "mail.testing" : "mail.sending");
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-      const content = this.snapshotContent();
-      const attachments = test
-        ? [{ filename: "promptbox-test.md", content: bytesToBase64(t("mail.testBody", { version: PLUGIN_VERSION_STRING })) }]
-        : [
-          { filename: `promptbox-${stamp}.md`, content: bytesToBase64(content.md) },
-          { filename: `promptbox-${stamp}.json`, content: bytesToBase64(content.json) },
-        ];
       try {
-        const res = await fetch(MAIL_PATH, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            to,
-            subject: test ? t("mail.testSubject") : t("mail.subject", { stamp }),
-            text: t("mail.body", { version: PLUGIN_VERSION_STRING }),
-            attachments,
-            smtp,
-            useSaved,
-          }),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => null);
-          status.textContent = mailErrorMessage(t, res.status, data?.code);
+        const result = await this.sendMailBackup(to, smtp, useSaved, test);
+        if (!result.ok) {
+          status.textContent = mailErrorMessage(t, result.status, result.code);
           return;
         }
-        if (!useSaved && smtp && rememberInput.checked) {
+        if (!useSaved && smtp && rememberToggle.checked) {
           const ok = await this.saveMailConfig(to, smtp);
           if (!ok) this.notify(t("mail.saveFailed"));
         }
         if (test) {
-          status.textContent = t("mail.testSent");
+          status.textContent = t("mail.verified");
           return;
         }
         let rec = loadBackupRecord(this.storage);
         rec = recordExport(this.storage, rec, "md");
-        recordExport(this.storage, rec, "json");
+        rec = recordExport(this.storage, rec, "json");
+        rec.lastMailBackupAt = Date.now();
+        try { this.storage.setItem(BACKUP_KEY, JSON.stringify(rec)); } catch { /* 忽略 */ }
         this.notify(t("mail.sent", { to }));
         overlay.close();
       } catch {
@@ -880,12 +956,15 @@ export class App {
     testBtn.addEventListener("click", () => void runSend(true));
 
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
-      el("div", { class: "pbx-dialog-head", text: t("mail.title") }),
+      dialogHead(t("mail.title"), t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body" }, [
         el("p", { class: "pbx-sub", text: t("mail.hint") }),
         field(t("mail.to"), toInput),
         savedBox,
         manualBox,
+        field(t("mail.autoFreq"), autoSelect.root),
+        el("p", { class: "pbx-sub", text: t("mail.autoHint") }),
+        autoLast,
         status,
       ]),
       el("div", { class: "pbx-dialog-foot" }, [
@@ -894,6 +973,76 @@ export class App {
         sendBtn,
       ]),
     ]));
+  }
+
+  /** 发备份邮件（或仅验证连接）：verifyOnly 时 host 只做 transport.verify，不发信 */
+  private async sendMailBackup(
+    to: string,
+    smtp: SmtpSettings | undefined,
+    useSaved: boolean,
+    verifyOnly: boolean,
+  ): Promise<{ ok: boolean; status: number; code?: string }> {
+    const t = this.t;
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    const content = this.snapshotContent();
+    const attachments = verifyOnly
+      ? [{ filename: "promptbox-test.md", content: bytesToBase64(t("mail.testBody", { version: PLUGIN_VERSION_STRING })) }]
+      : [
+        { filename: `promptbox-${stamp}.md`, content: bytesToBase64(content.md) },
+        { filename: `promptbox-${stamp}.json`, content: bytesToBase64(content.json) },
+      ];
+    const res = await fetch(MAIL_PATH, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        to,
+        subject: t("mail.subject", { stamp }),
+        text: t("mail.body", { version: PLUGIN_VERSION_STRING }),
+        attachments,
+        smtp,
+        useSaved,
+        verifyOnly,
+      }),
+    });
+    if (res.ok) return { ok: true, status: res.status };
+    const data = await res.json().catch(() => null);
+    return { ok: false, status: res.status, code: data?.code };
+  }
+
+  private mailAutoChecking = false;
+  private mailAutoWarned = false;
+
+  /** 自动邮件备份：到期且已保存发件设置时在启动/开面板时补发；失败提示并下次重试 */
+  private async checkMailAutoBackup(): Promise<void> {
+    if (this.mailAutoChecking) return;
+    const rec = loadBackupRecord(this.storage);
+    const freq = (rec.mailAutoFrequency || "off") as MailAutoFrequency;
+    if (!mailBackupDue(freq, rec.lastMailBackupAt || 0, Date.now())) return;
+    this.mailAutoChecking = true;
+    try {
+      const res = await fetch(MAIL_CONFIG_PATH);
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      if (!data || data.configured !== true || !data.to) {
+        if (!this.mailAutoWarned) {
+          this.mailAutoWarned = true;
+          this.notify(this.t("mail.autoNoConfig"));
+        }
+        return;
+      }
+      const result = await this.sendMailBackup(String(data.to), undefined, true, false);
+      if (!result.ok) {
+        this.notify(this.t("mail.autoFailed"));
+        return;
+      }
+      const next = loadBackupRecord(this.storage);
+      next.lastMailBackupAt = Date.now();
+      try { this.storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
+      this.notify(this.t("mail.autoSent"));
+    } catch {
+      this.notify(this.t("mail.autoFailed"));
+    } finally {
+      this.mailAutoChecking = false;
+    }
   }
 
   /** 把发件设置交给宿主保存（授权码不落浏览器存储） */
@@ -1001,7 +1150,11 @@ export function bytesToBase64(text: string): string {
 export function mailErrorMessage(t: Translate, status: number, code?: string): string {
   if (code === "MAIL_UNAVAILABLE") return t("mail.unavailable");
   if (code === "NO_SAVED_CONFIG") return t("mail.noSaved");
-  if (code === "SEND_FAILED") return t("mail.failed");
+  if (code === "MAIL_AUTH_FAILED") return t("mail.errAuth");
+  if (code === "MAIL_CONNECT_FAILED") return t("mail.errConnect");
+  if (code === "MAIL_TLS_FAILED") return t("mail.errTls");
+  if (code === "MAIL_REJECTED") return t("mail.errRejected");
+  if (code === "BAD_TLS_COMBO") return t("mail.errTlsCombo");
   if (code === "BODY_TOO_LARGE") return t("mail.tooLarge");
   if (status === 400) return t("mail.badSmtp");
   return t("mail.failed");

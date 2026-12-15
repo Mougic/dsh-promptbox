@@ -5,6 +5,8 @@ export interface View {
   categoryId: string;
   query: string;
   tag: string;
+  /** 多标签 AND 筛选：卡片须含全部所选标签；与 tag 兼容（tag 非空等价单元素并入） */
+  tags?: string[];
   badge?: string;
 }
 
@@ -23,6 +25,48 @@ export function sortCards(cards: Card[], mode: SortMode = "usage"): Card[] {
       a.order - b.order,
   );
   return [...pinned, ...rest];
+}
+
+// ---------- 模板变量 {{变量}} ----------
+const VARIABLE_RE = /\{\{([^{}]*)\}\}/g;
+
+/** 提取 {{变量}} 占位符：变量名 trim、去重保序、空名忽略，支持中文变量名 */
+export function extractVariables(prompt: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of String(prompt || "").matchAll(VARIABLE_RE)) {
+    const name = m[1].trim();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push(name);
+  }
+  return out;
+}
+
+/** 替换所有 {{变量}}（含 {{ 变量 }} 空格写法）；未提供值的占位符保留原样 */
+export function fillVariables(prompt: string, values: Record<string, string>): string {
+  return String(prompt || "").replace(VARIABLE_RE, (whole, raw: string) => {
+    const name = raw.trim();
+    if (!name) return whole;
+    return Object.prototype.hasOwnProperty.call(values, name) ? String(values[name] ?? "") : whole;
+  });
+}
+
+/** 表单脏检查：任一键值不同即 true；缺失键按空串比较 */
+export function isDirty(initial: Record<string, string>, current: Record<string, string>): boolean {
+  const keys = new Set([...Object.keys(initial || {}), ...Object.keys(current || {})]);
+  for (const k of keys) {
+    if ((initial?.[k] ?? "") !== (current?.[k] ?? "")) return true;
+  }
+  return false;
+}
+
+/** 最近删除保留期剩余天数（默认 90 天）：向上取整，最小 0，最大不超过保留期 */
+export function remainingDays(deletedAt: number, now: number, retentionDays = 90): number {
+  const retention = Math.max(0, retentionDays);
+  if (!deletedAt || !Number.isFinite(deletedAt) || !Number.isFinite(now)) return 0;
+  const left = Math.ceil((deletedAt + retention * 86400000 - now) / 86400000);
+  return Math.min(retention, Math.max(0, left));
 }
 
 /** 侧栏可见分类：内置 Tab 在前，用户/预置分类按 order 递增，虚拟 Tab「全部」始终可用 */
@@ -47,12 +91,14 @@ export function categoryCards(state: State, categoryId: string): Card[] {
   return picked.sort((a, b) => a.order - b.order);
 }
 
-/** 面板主列表：分类 → 标签 → 关键词（多关键词 AND，大小写不敏感） */
+/** 面板主列表：分类 → 标签（多标签 AND）→ 关键词（多关键词 AND，大小写不敏感） */
 export function visibleCards(state: State, view: View, sort: SortMode = "usage"): Card[] {
   const base = categoryCards(state, view.categoryId);
   const kw = view.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  // tag 与 tags 合并去重：旧单标签调用等价于 tags=[tag]
+  const wantedTags = [...new Set([...(view.tags || []), ...(view.tag ? [view.tag] : [])].filter(Boolean))];
   const filtered = base.filter((c) => {
-    if (view.tag && !(c.tags || []).includes(view.tag)) return false;
+    if (wantedTags.length && !wantedTags.every((t) => (c.tags || []).includes(t))) return false;
     if (view.badge && !(c.badges || []).some((b) => cleanTagLabel(b) === view.badge)) return false;
     if (!kw.length) return true;
     return kw.every(
@@ -73,10 +119,6 @@ export function allTags(state: State): string[] {
   const set = new Set<string>();
   for (const c of activeCards(state)) for (const t of c.tags || []) set.add(t);
   return [...set].sort((a, b) => a.localeCompare(b));
-}
-
-export function favoriteCards(state: State): Card[] {
-  return categoryCards(state, "cat_quick").slice(0, 8);
 }
 
 export function recentlyDeleted(state: State): Card[] {
@@ -139,6 +181,126 @@ export function clampPopover(
   const result: { left: number; top: number; maxHeight?: number } = { left, top };
   const maxHeight = maxBottom - minTop;
   if (h > maxHeight) result.maxHeight = maxHeight;
+  return result;
+}
+
+/**
+ * 悬浮预览定位：在 bounds 内（四边留 margin，放不下时先保不越 bounds）找位置，
+ * 且结果矩形不与 actions 矩形相交（bounds 内可实现时保证实现）。
+ * 偏好顺序：卡片下方 > 上方 > 右侧 > 左侧 > 其他；同档取离「卡片下方左对齐」最近者，
+ * 并优先与 actions 保持 gap 间距。实在避不开 actions 时，取相交面积最小的位置。
+ * 超高时返回 maxHeight（口径同 clampPopover），相交判定按封顶后的实际高度。
+ *
+ * 实现：候选 left/top 取可行域两端、卡片对齐位、actions 四边贴靠位（含 gap 版）的笛卡尔积。
+ * 矩形避让的最优解必可平移到这些候选上：纵向不重叠时可行域端点即不重叠，
+ * 纵向重叠时横向须贴到 actions 左/右外侧（反之亦然）；相交面积是 left/top 的可分离函数，
+ * 最小值在可行域端点取得。故候选集对「不相交可实现性」与「最小相交面积」都是完备的。
+ */
+export function placeHoverPreview(
+  card: Box,
+  actions: Box,
+  size: { w: number; h: number },
+  viewport: { w: number; h: number },
+  opts: { gap?: number; margin?: number; bounds?: Box } = {},
+): { left: number; top: number; maxHeight?: number } {
+  const gap = Number.isFinite(opts.gap) ? Math.max(0, opts.gap as number) : 8;
+  const margin = Number.isFinite(opts.margin) ? Math.max(0, opts.margin as number) : 8;
+  const bounds = opts.bounds ?? { left: 0, top: 0, right: viewport.w, bottom: viewport.h };
+  const w = Number.isFinite(size.w) ? Math.max(0, size.w) : 0;
+  const h = Number.isFinite(size.h) ? Math.max(0, size.h) : 0;
+  const availW = Math.max(0, bounds.right - bounds.left);
+  const availH = Math.max(0, bounds.bottom - bounds.top);
+
+  // 超高封顶：与 clampPopover 一致留 margin；bounds 本身比 2*margin 还矮时退而保不越 bounds
+  let maxHeight: number | undefined;
+  let effH = h;
+  if (h > availH - 2 * margin) {
+    maxHeight = Math.max(0, availH > 2 * margin ? availH - 2 * margin : availH);
+    effH = Math.min(h, maxHeight);
+  }
+
+  // 可行域：尺寸容得下时四边留 margin；容不下时放宽 margin，但不越 bounds（宽度超 bounds 时贴左界）
+  const axisRange = (min: number, max: number, len: number): [number, number] => {
+    if (len <= max - min - 2 * margin) return [min + margin, max - margin - len];
+    return [min, Math.max(min, max - len)];
+  };
+  const [minLeft, maxLeft] = axisRange(bounds.left, bounds.right, w);
+  const [minTop, maxTop] = axisRange(bounds.top, bounds.bottom, effH);
+  const clampX = (v: number) => Math.min(maxLeft, Math.max(minLeft, v));
+  const clampY = (v: number) => Math.min(maxTop, Math.max(minTop, v));
+
+  const lefts = [...new Set([
+    minLeft, maxLeft,
+    card.left, card.right - w,
+    actions.right, actions.right + gap,
+    actions.left - w, actions.left - w - gap,
+    actions.left, actions.right - w,
+  ].map(clampX))];
+  const tops = [...new Set([
+    minTop, maxTop,
+    card.bottom + gap, card.bottom,
+    card.top - effH - gap, card.top - effH,
+    card.top, card.bottom - effH,
+    actions.bottom, actions.bottom + gap,
+    actions.top - effH, actions.top - effH - gap,
+    actions.top, actions.bottom - effH,
+  ].map(clampY))];
+
+  const idealLeft = clampX(card.left);
+  const idealTop = card.bottom + gap;
+  // 区域档位：下方 0、上方 1、右侧 2、左侧 3、压卡 4（斜向取更优档）
+  const regionRank = (left: number, top: number): number => {
+    let rank = 4;
+    if (top >= card.bottom) rank = Math.min(rank, 0);
+    if (top + effH <= card.top) rank = Math.min(rank, 1);
+    if (left >= card.right) rank = Math.min(rank, 2);
+    if (left + w <= card.left) rank = Math.min(rank, 3);
+    return rank;
+  };
+  const overlapArea = (left: number, top: number): number => {
+    const ow = Math.min(left + w, actions.right) - Math.max(left, actions.left);
+    const oh = Math.min(top + effH, actions.bottom) - Math.max(top, actions.top);
+    return ow > 0 && oh > 0 ? ow * oh : 0;
+  };
+  // 与 actions / 卡片的间距是否达到 gap（任一轴分离够远即可）
+  const clearOf = (left: number, top: number, box: Box): boolean =>
+    left - box.right >= gap || box.left - (left + w) >= gap ||
+    top - box.bottom >= gap || box.top - (top + effH) >= gap;
+  // margin 缺口（仅尺寸放不下留满 margin 时非零）：越小越贴合四边留白
+  const marginShortfall = (left: number, top: number): number =>
+    Math.max(0, margin - (left - bounds.left)) +
+    Math.max(0, margin - (bounds.right - (left + w))) +
+    Math.max(0, margin - (top - bounds.top)) +
+    Math.max(0, margin - (bounds.bottom - (top + effH)));
+
+  let best: { left: number; top: number } | null = null;
+  let bestKey: number[] | null = null;
+  for (const left of lefts) {
+    for (const top of tops) {
+      const key = [
+        overlapArea(left, top),
+        regionRank(left, top),
+        clearOf(left, top, actions) ? 0 : 1,
+        clearOf(left, top, card) ? 0 : 1,
+        marginShortfall(left, top),
+        Math.abs(left - idealLeft) + Math.abs(top - idealTop),
+      ];
+      let better = !bestKey;
+      if (bestKey) {
+        for (let i = 0; i < key.length; i++) {
+          if (key[i] === bestKey[i]) continue;
+          better = key[i] < bestKey[i];
+          break;
+        }
+      }
+      if (better) {
+        best = { left, top };
+        bestKey = key;
+      }
+    }
+  }
+  const result: { left: number; top: number; maxHeight?: number } = best ?? { left: minLeft, top: minTop };
+  if (maxHeight !== undefined) result.maxHeight = maxHeight;
   return result;
 }
 

@@ -33,10 +33,10 @@ test("insertIntoComposer：textarea 用 setRangeText，replace 覆盖全文并�
   assert.ok(calls.some((c) => c[0] === "event" && c[1] === "input"), "派发 input 事件通知宿主");
 });
 
-test("insertIntoComposer：textarea 追加到光标处，不覆盖已有内容", () => {
+test("insertIntoComposer：textarea 追加到真末尾并加换行分隔，不受光标/选区影响", () => {
   const { composer } = textareaComposer("前缀", 2);
   insertIntoComposer(composer, "ABC", "append");
-  assert.equal(composer.el.value, "前缀ABC");
+  assert.equal(composer.el.value, "前缀\nABC");
 });
 
 test("insertIntoComposer：contenteditable 走 execCommand，失败退回赋值", () => {

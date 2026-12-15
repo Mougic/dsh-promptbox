@@ -95,6 +95,8 @@ export interface OverlayOptions {
   trapFocus?: boolean;
   /** 返回 true 表示本次 Esc 已处理（例如先退出当前选项），不关闭浮层 */
   onEscape?: () => boolean;
+  /** Esc / 点遮罩时的关闭请求拦截（如编辑弹窗脏检查）；不提供则直接关闭 */
+  onCloseRequest?: () => void;
 }
 
 export interface Overlay {
@@ -138,7 +140,9 @@ export function openOverlay(opts: OverlayOptions): Overlay {
     if (ev.key === "Escape") {
       ev.stopPropagation();
       ev.preventDefault();
-      if (!opts.onEscape?.()) close();
+      if (opts.onEscape?.()) return;
+      if (opts.onCloseRequest) opts.onCloseRequest();
+      else close();
       return;
     }
     if (ev.key !== "Tab" || opts.trapFocus === false) return;
@@ -160,7 +164,8 @@ export function openOverlay(opts: OverlayOptions): Overlay {
     if (ev.target !== overlay || opts.closeOnBackdrop === false) return;
     const overlays = document.querySelectorAll(".pbx-overlay");
     if (overlays[overlays.length - 1] !== overlay) return;
-    close();
+    if (opts.onCloseRequest) opts.onCloseRequest();
+    else close();
   });
   document.addEventListener("keydown", onKeydown, true);
   document.body.append(overlay);
@@ -218,6 +223,8 @@ export interface MenuItem {
   onSelect: () => void;
   danger?: boolean;
   separator?: boolean;
+  /** 选中项：左侧蓝色对勾（苹果菜单） */
+  checked?: boolean;
 }
 
 export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
@@ -229,11 +236,13 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
       continue;
     }
     menu.append(el("button", {
-      class: "pbx-menu-item",
-      text: item.label,
+      class: `pbx-menu-item${item.danger ? " is-danger" : ""}`,
       attrs: { type: "button", role: "menuitem" },
       on: { click: () => { cleanup(); item.onSelect(); } },
-    }));
+    }, [
+      el("span", { class: "pbx-menu-check" }, [item.checked ? icon("check") : null]),
+      el("span", { class: "pbx-menu-label", text: item.label }),
+    ]));
   }
   document.body.append(menu);
   // 浮层限定在所属面板（或对话框）内，避免压到面板外看起来被“裁切”
@@ -360,4 +369,105 @@ export function confirmDialog(title: string, body: string, confirmLabel: string,
     ]);
     overlay.content(dialog);
   });
+}
+
+// ---------- 苹果式下拉（禁止原生 select）：白卡浮层、选中蓝勾、方向键可选 ----------
+export interface AppleSelectOption { value: string; label: string }
+export interface AppleSelect {
+  root: HTMLElement;
+  readonly value: string;
+  setValue(value: string): void;
+  setDisabled(disabled: boolean): void;
+}
+
+export function appleSelect(opts: {
+  label: string;
+  options: AppleSelectOption[];
+  value: string;
+  onChange?: (value: string) => void;
+}): AppleSelect {
+  let current = opts.options.some((o) => o.value === opts.value) ? opts.value : (opts.options[0]?.value ?? "");
+  const text = el("span", { class: "pbx-select-text" });
+  const trigger = el("button", {
+    class: "pbx-select pbx-apple-select",
+    attrs: { type: "button", "aria-label": opts.label, "aria-haspopup": "menu", "aria-expanded": "false" },
+  }, [text, icon("chevronDown")]) as HTMLButtonElement;
+  const sync = () => {
+    text.textContent = opts.options.find((o) => o.value === current)?.label ?? current;
+  };
+  sync();
+  trigger.addEventListener("click", () => {
+    trigger.setAttribute("aria-expanded", "true");
+    openMenu(trigger, opts.options.map((o) => ({
+      label: o.label,
+      checked: o.value === current,
+      onSelect: () => {
+        trigger.setAttribute("aria-expanded", "false");
+        if (o.value === current) return;
+        current = o.value;
+        sync();
+        opts.onChange?.(current);
+      },
+    })));
+  });
+  return {
+    root: trigger,
+    get value() { return current; },
+    setValue(value: string) {
+      if (!opts.options.some((o) => o.value === value)) return;
+      current = value;
+      sync();
+    },
+    setDisabled(disabled: boolean) { trigger.disabled = disabled; },
+  };
+}
+
+// ---------- 苹果式开关（toggle）：绿开灰关，弹性滑动 ----------
+export interface AppleToggle {
+  root: HTMLElement;
+  readonly checked: boolean;
+  setChecked(checked: boolean): void;
+}
+
+export function appleToggle(opts: {
+  label: string;
+  checked: boolean;
+  onChange?: (checked: boolean) => void;
+}): AppleToggle {
+  let state = opts.checked;
+  const knob = el("span", { class: "pbx-toggle-knob" });
+  const track = el("span", { class: "pbx-toggle-track" }, [knob]);
+  const root = el("button", {
+    class: "pbx-toggle-row",
+    attrs: { type: "button", role: "switch", "aria-checked": String(state), "aria-label": opts.label },
+  }, [track, el("span", { class: "pbx-toggle-label", text: opts.label })]) as HTMLButtonElement;
+  const sync = () => {
+    root.setAttribute("aria-checked", String(state));
+    root.classList.toggle("is-on", state);
+  };
+  sync();
+  root.addEventListener("click", () => {
+    state = !state;
+    sync();
+    opts.onChange?.(state);
+  });
+  return {
+    root,
+    get checked() { return state; },
+    setChecked(checked: boolean) { state = checked; sync(); },
+  };
+}
+
+/** 弹窗标题栏：标题 + 右上角圆形关闭钮（苹果风） */
+export function dialogHead(title: string, closeLabel: string, onClose: () => void): HTMLElement {
+  const closeBtn = el("button", {
+    class: "pbx-dialog-close",
+    attrs: { type: "button", "aria-label": closeLabel, title: closeLabel },
+    on: { click: onClose },
+  }, [icon("close")]);
+  return el("div", { class: "pbx-dialog-head" }, [
+    el("span", { class: "pbx-dialog-title", text: title }),
+    el("span", { class: "pbx-grow" }),
+    closeBtn,
+  ]);
 }

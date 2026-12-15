@@ -7,7 +7,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
-  MAIL_CONFIG_PATH, MAIL_MAX_BODY, MAIL_PATH,
+  MAIL_CONFIG_PATH, MAIL_MAX_BODY, MAIL_PATH, classifyMailError,
   validateMailConfig, validateMailPayload, type MailConfig,
 } from "../core/mail.ts";
 import { guardRequest, readJsonBody, sendBodyError, sendJson } from "./http-guard.ts";
@@ -70,8 +70,9 @@ export function createMailHandler() {
     const nodemailer = loadNodemailer();
     if (!nodemailer) return sendJson(res, 501, { code: "MAIL_UNAVAILABLE" });
 
+    let transport: any;
     try {
-      const transport = nodemailer.createTransport({
+      transport = nodemailer.createTransport({
         host: smtp.host,
         port: smtp.port,
         secure: smtp.secure,
@@ -80,6 +81,11 @@ export function createMailHandler() {
         greetingTimeout: 15000,
         socketTimeout: 30000,
       });
+      // 发送测试先 verify：只验连接/登录，不发信
+      if (payload.verifyOnly) {
+        await transport.verify();
+        return sendJson(res, 200, { ok: true, verified: true });
+      }
       await transport.sendMail({
         from: smtp.user,
         to: payload.to,
@@ -88,8 +94,11 @@ export function createMailHandler() {
         attachments: payload.attachments.map((file) => ({ filename: file.filename, content: file.content, encoding: "base64" })),
       });
       return sendJson(res, 200, { ok: true });
-    } catch {
-      return sendJson(res, 502, { code: "SEND_FAILED" });
+    } catch (error) {
+      // 只回固定分类 code，绝不回传授权码或原始错误全文
+      return sendJson(res, 502, { code: classifyMailError(error) });
+    } finally {
+      try { transport?.close?.(); } catch { /* 关闭失败不影响响应 */ }
     }
   };
 }

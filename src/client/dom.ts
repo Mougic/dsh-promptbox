@@ -68,34 +68,74 @@ export function composerIsEmpty(composer: Composer): boolean {
 }
 
 /**
+ * 计算写入后的全文（纯函数，供测试）。
+ * replace：全文即新文本。append：追加到真末尾；原文非空且不以换行结尾时，
+ * 在追加文本前加一个 "\n" 分隔，避免与原文最后一行粘连。
+ */
+export function composeInsertText(existing: string, text: string, mode: "replace" | "append"): string {
+  if (mode === "replace") return text;
+  if (!text) return existing;
+  if (!existing) return text;
+  return existing.endsWith("\n") || existing.endsWith("\r") ? existing + text : existing + "\n" + text;
+}
+
+/** 把 contenteditable 的选区移到内容末尾（append 前置）；API 不可用返回 false 让上层降级 */
+function moveSelectionToEnd(el: any): boolean {
+  const doc: Document | null = el.ownerDocument;
+  const sel: Selection | null = doc?.getSelection?.() ?? doc?.defaultView?.getSelection?.() ?? null;
+  if (!doc || !sel || typeof doc.createRange !== "function") return false;
+  const range = doc.createRange();
+  range.selectNodeContents(el);
+  range.collapse(false);
+  sel.removeAllRanges();
+  sel.addRange(range);
+  return true;
+}
+
+/**
  * 写入输入框。
- * textarea 用 setRangeText：进入原生撤销栈，Ctrl+Z 可还原（规格 1.2）。
- * contenteditable 用 execCommand("insertText")：同样进入编辑器自己的撤销栈；
- * 两者都不可用时才退回直接赋值（会丢撤销栈，但不至于什么都不发生）。
+ * replace 不依赖当前选区：textarea 全量 setRangeText；contenteditable selectAll 后 insertText。
+ * append 必须追加到真末尾（不看当前光标位置）：textarea 在 value.length 处插入，
+ * contenteditable 先把选区移到末尾再 insertText；分隔换行由 composeInsertText 决定。
+ * setRangeText / execCommand("insertText") 都进入原生撤销栈，Ctrl+Z 可还原（规格 1.2）；
+ * 两者不可用或失败时才退回直接赋值（会丢撤销栈，但不至于什么都不发生），并派发 input 事件。
  */
 export function insertIntoComposer(composer: Composer, text: string, mode: "replace" | "append"): { via: string; ok: boolean } {
   const el = composer.el as any;
   try {
     el.focus?.();
     if (composer.kind === "textarea") {
+      const existing: string = el.value || "";
       if (typeof el.setRangeText === "function") {
-        const start = mode === "replace" ? 0 : (el.selectionEnd ?? el.value.length);
-        const end = mode === "replace" ? el.value.length : start;
-        el.setRangeText(text, start, end, "end");
+        if (mode === "replace") {
+          el.setRangeText(text, 0, existing.length, "end");
+        } else {
+          // 追加块 = 全文结果去掉原文前缀（即分隔符 + text），插入点钉死在真末尾
+          const chunk = composeInsertText(existing, text, "append").slice(existing.length);
+          el.setRangeText(chunk, existing.length, existing.length, "end");
+        }
         el.dispatchEvent(new Event("input", { bubbles: true }));
         return { via: "setRangeText", ok: true };
       }
-      el.value = mode === "replace" ? text : (el.value || "") + text;
+      el.value = composeInsertText(existing, text, mode);
       el.dispatchEvent(new Event("input", { bubbles: true }));
       return { via: "assign", ok: true };
     }
     const doc: Document | null = el.ownerDocument;
     if (doc && typeof doc.execCommand === "function") {
-      if (mode === "replace") doc.execCommand("selectAll", false);
-      const done = doc.execCommand("insertText", false, text);
-      if (done) return { via: "execCommand", ok: true };
+      if (mode === "replace") {
+        if (doc.execCommand("selectAll", false) && doc.execCommand("insertText", false, text)) {
+          return { via: "execCommand", ok: true };
+        }
+      } else if (moveSelectionToEnd(el)) {
+        const existing = composerText(composer);
+        const chunk = composeInsertText(existing, text, "append").slice(existing.length);
+        if (doc.execCommand("insertText", false, chunk)) {
+          return { via: "execCommand", ok: true };
+        }
+      }
     }
-    el.textContent = mode === "replace" ? text : (el.textContent || "") + text;
+    el.textContent = composeInsertText(el.textContent || "", text, mode);
     el.dispatchEvent(new Event("input", { bubbles: true }));
     return { via: "assign", ok: true };
   } catch {
