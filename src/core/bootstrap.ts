@@ -1,10 +1,13 @@
-// bootstrap.ts — 启动装配（加载 → 迁移 → 预置注入 → 条件写回）
+// bootstrap.ts — 启动装配（加载 → 迁移 → 首装预置注入 → 条件写回）
 // 安全原则（规格 2.3/2.4）：
 //   迁移失败保留旧键，绝不覆盖用户原始数据；
 //   写盘失败（存储满）不阻断启动，降级只读；
 //   数据无实质变化时不写盘，revision 不空转。
+// 预置口径（v3.0）：只在全新安装时注入一次。存储主键完全不存在（raw == null）
+// 才算首装；主键只要存在——有效旧数据、旧结构迁移、损坏迁移失败——都不注入、
+// 不更新预置，现有卡与分类不因预置变化，已删预置不复活。
 import { KEYS, Store, migrate, emptyState, normalizeCategories, type StorageLike } from "./store.ts";
-import { mergePresets } from "./presets.ts";
+import { seedPresets } from "./presets.ts";
 import { loadUI } from "./prefs.ts";
 import { PLUGIN_VERSION } from "./version.ts";
 
@@ -24,10 +27,12 @@ export interface BootstrapResult extends Store {
  *   migrated       本次执行了旧数据迁移
  *   migrateFailed  迁移失败（旧键已保留到 v0.backup，主键未动）
  *   storageFull    写盘失败，store 处于只读态
- *   presetInjected 本次有预置变化（首装或升级）才写盘
+ *   presetInjected 本次为全新安装并注入了预置（仅首装为真）
  */
 export function bootstrapState(storage: StorageLike, opts: { pluginVersion?: number } = {}): BootstrapResult {
   const raw = storage.getItem(KEYS.state);
+  // 首装判定只看主键是否存在：存在即老用户（哪怕内容损坏/为空串），绝不注入预置。
+  const isFreshInstall = raw == null;
   let state = Store.load(storage);
   let migrateFailed = false;
   let migrated = false;
@@ -56,13 +61,15 @@ export function bootstrapState(storage: StorageLike, opts: { pluginVersion?: num
     }
   }
 
-  // 分类归一化：清理空名/重复 id，补齐内置分类（幂等；有改动即触发写盘）
-  normalizeCategories(state);
+  // 分类归一化必须在首装注入之前：清理空名/重复 id、补齐内置分类（幂等）。
+  // 顺序反过来，归一化会把首装注入的 emoji 分类名覆盖掉；老用户则只补
+  // 快捷区/全部/新导入三个内置分类，不新增任何预置内容分类。
+  const normalizeChanged = normalizeCategories(state);
 
-  const before = JSON.stringify(state);
-  const result = mergePresets(state, opts.pluginVersion ?? PLUGIN_VERSION);
-  state = result.state;
-  presetInjected = JSON.stringify(state) !== before; // 预置有实质变化才需要写盘
+  if (isFreshInstall) {
+    state = seedPresets(state, opts.pluginVersion ?? PLUGIN_VERSION).state;
+    presetInjected = true;
+  }
 
   const store = new Store(storage, state) as BootstrapResult;
   store.migrateFailed = migrateFailed;
@@ -76,9 +83,11 @@ export function bootstrapState(storage: StorageLike, opts: { pluginVersion?: num
     return store;
   }
 
-  if (presetInjected) {
+  // 写回条件：首装注入、旧结构迁移、分类归一化有实质修复——三者皆无则不写盘，
+  // revision 不空转，老数据重启后存储内容逐字不变。
+  if (presetInjected || migrated || normalizeChanged) {
     try {
-      store.save(); // 仅预置实质变化时写盘（revision +1）
+      store.save(); // revision +1
       store.repairDanglingCards(); // 悬空校正（内部仅在需要时写盘）
     } catch {
       store.storageFull = true; // 存储满：降级只读，不阻断启动（规格 2.4）

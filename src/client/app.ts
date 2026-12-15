@@ -7,19 +7,19 @@ import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown, sanit
 import { BACKUP_KEY, defaultBackupRecord, loadBackupRecord, mailBackupDue, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive, type MailAutoFrequency } from "../core/prefs.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
-import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally } from "../core/polish.ts";
+import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally, promptTemplate } from "../core/polish.ts";
 import {
   MAIL_CONFIG_PATH, MAIL_HEALTH_PATH, MAIL_PATH, classifyRouteProbe, isEmail, maskEmail,
-  routeCandidates, type RouteProbeCategory, type SmtpSettings,
+  routeCandidates, routeStatusTone, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import {
-  extractVariables, fillVariables, formatTime, loadVarMemory, resolveLocale,
+  cardPromptText, extractVariables, fillVariables, formatTime, loadVarMemory, resolveLocale,
   saveVarMemory, shouldPromptVars,
 } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
 import {
-  ENTRY_MARK, SAVE_MARK, composerIsEmpty, findComposer, findComposerGroup, findCopyButton,
+  ENTRY_MARK, SAVE_MARK, composerIsEmpty, copyTextToClipboard, findComposer, findComposerGroup, findCopyButton,
   insertIntoComposer, readMessageText, snapshotComposerSelection,
   type Composer, type ComposerSelection,
 } from "./dom.ts";
@@ -244,8 +244,8 @@ export class App {
         onBackupView: () => this.openBackups(),
         onOpenPanel: () => this.openPanel(),
         onReload: () => this.rebuild(),
-        onEdit: (card, opts) => this.openEditor(card, opts),
-        onInsertText: (card, text) => { void this.insertText(card, text); },
+        onEdit: (card) => this.openEditor(card),
+        onInsertText: (card, text, mode) => this.insertText(card, text, { mode, skipVariables: true }),
         toast: (msg, opts) => this.notify(msg, opts),
       };
     }
@@ -402,7 +402,7 @@ export class App {
         click: (ev: MouseEvent) => { ev.preventDefault(); ev.stopPropagation(); this.openPanel(); },
       },
       dataset: { promptboxRoot: "" },
-    }, [el("span", { class: "pbx-entry-icon", attrs: { "aria-hidden": "true" } }, [icon("bulb")]), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
+    }, [el("span", { class: "pbx-entry-icon", attrs: { "aria-hidden": "true" }, text: "💡" }), el("span", { text: this.t("entry.label") })]) as HTMLButtonElement;
     button.dataset.promptboxRoot = "";
 
     const anchor = this.doc.querySelector<HTMLElement>('[data-testid="ai-control-computer"]')
@@ -466,7 +466,7 @@ export class App {
             this.openSaveAs(text);
           },
         },
-      }, [icon("bulb")]);
+      }, [el("span", { class: "pbx-entry-icon", attrs: { "aria-hidden": "true" }, text: "💡" })]);
       copyBtn.insertAdjacentElement("afterend", btn);
     }
   }
@@ -487,8 +487,8 @@ export class App {
       onImport: () => this.importFlow(),
       onBackupView: () => this.openBackups(),
       onReload: () => this.rebuild(),
-      onEdit: (card, opts) => this.openEditor(card, opts),
-      onInsertText: (card, text) => { void this.insertText(card, text); },
+      onEdit: (card) => this.openEditor(card),
+      onInsertText: (card, text, mode) => this.insertText(card, text, { mode, skipVariables: true }),
       toast: (msg, opts) => this.notify(msg, opts),
     };
   }
@@ -541,16 +541,27 @@ export class App {
   }
 
   // ---------- 填入输入框 ----------
-  private async insertCard(card: Card, opts: { keepFocus?: boolean } = {}): Promise<void> {
-    return this.insertText(card, card.prompt || card.title, opts);
+  private async insertCard(card: Card, opts: { keepFocus?: boolean } = {}): Promise<boolean> {
+    const text = cardPromptText(card, this.store.state.cards) || card.title;
+    return this.insertText(card, text, opts);
   }
 
-  /** 填入文本：含 {{变量}} 且卡片允许手动填充时先弹窗（取消则不填），再走替换/追加决策 */
-  private async insertText(card: Card, rawText: string, opts: { keepFocus?: boolean } = {}): Promise<void> {
+  /**
+   * 填入文本：普通卡片含 {{变量}} 且允许手动填充时先弹窗；预览界面传
+   * skipVariables + 明确 mode，直接填入原文占位。写入失败时复制到剪贴板兜底，
+   * 并明确提示已复制请粘贴；返回是否已填入或已复制（预览据此决定是否关闭）。
+   */
+  private async insertText(
+    card: Card,
+    rawText: string,
+    opts: { keepFocus?: boolean; mode?: "append" | "replace"; skipVariables?: boolean } = {},
+  ): Promise<boolean> {
     const composer = findComposer(this.doc);
     if (!composer) {
-      this.notify(this.t("toast.composerMissing"));
-      return;
+      const copied = await copyTextToClipboard(rawText, this.doc);
+      this.notify(this.t(copied ? "toast.insertCopied" : "toast.composerMissing"));
+      if (copied && !opts.keepFocus) this.panel?.overlay.close();
+      return copied;
     }
     // 选区快照：面板内插入用开面板时的快照；快捷条等场景此刻焦点还在输入框，现取
     const selection = this.panel && !opts.keepFocus
@@ -559,27 +570,29 @@ export class App {
     let text = rawText;
     let varValues: Record<string, string> | null = null;
     const vars = extractVariables(text);
-    if (vars.length && shouldPromptVars(card)) {
+    if (!opts.skipVariables && vars.length && shouldPromptVars(card)) {
       varValues = await this.askVariables(card, vars);
-      if (!varValues) return;
+      if (!varValues) return false;
       text = fillVariables(text, varValues);
     }
     // manualVars=false：变量原样填入，不弹窗
-    const mode = opts.keepFocus
+    const mode = opts.mode ?? (opts.keepFocus
       ? (composerIsEmpty(composer) ? "replace" : "append")
-      : await this.decideInsertMode(composer);
-    if (!mode) return;
+      : await this.decideInsertMode(composer));
+    if (!mode) return false;
     const result = insertIntoComposer(composer, text, mode, selection);
     if (!result.ok) {
-      this.notify(this.t("toast.insertFail"));
-      return;
+      const copied = await copyTextToClipboard(text, this.doc);
+      this.notify(this.t(copied ? "toast.insertCopied" : "toast.insertFail"));
+      if (copied && !opts.keepFocus) this.panel?.overlay.close();
+      return copied;
     }
     if (varValues) saveVarMemory(this.storage, card.id, varValues);
     this.store.recordUsage(card.id);
     // 降级赋值（撤销栈路径未生效）如实提示，不假装一切正常
     this.notify(this.t(result.degraded ? "toast.insertDegraded" : "toast.inserted"));
     if (opts.keepFocus) {
-      // #12：点击快捷卡片后输入框保持聚焦，快捷区刷新（排序按使用频次）
+      // 点击快捷卡片后输入框保持聚焦，快捷区按源卡固定/频率刷新
       try { (composer.el as HTMLElement).focus(); } catch { /* 忽略 */ }
       this.hideQuickStrip();
       const again = findComposer(this.doc);
@@ -587,6 +600,7 @@ export class App {
     } else {
       this.panel?.overlay.close();
     }
+    return true;
   }
 
   private async decideInsertMode(composer: Composer): Promise<"replace" | "append" | null> {
@@ -700,7 +714,9 @@ export class App {
     });
   }
 
-  private openEditor(card: Card | null, opts: { askOnceOrTemplate?: boolean } = {}): void {
+  private openEditor(card: Card | null): void {
+    // 编辑正文与列表/填入同源：收藏副本正文为空时回退源卡，避免编辑页空白
+    const resolved = card ? { ...card, prompt: cardPromptText(card, this.store.state.cards) } : null;
     openEditorDialog(
       {
         t: this.t,
@@ -718,9 +734,8 @@ export class App {
           saveUI(this.storage, this.ui);
         },
         onClosed: () => this.panel?.view.render(),
-        onUseOnce: (usedCard, text) => { void this.insertText(usedCard, text); },
       },
-      { card, titleKey: card ? "edit.title.edit" : "edit.title.add", askOnceOrTemplate: opts.askOnceOrTemplate },
+      { card: resolved, titleKey: card ? "edit.title.edit" : "edit.title.add" },
       () => this.panel?.view.render(),
     );
   }
@@ -747,6 +762,8 @@ export class App {
   // ---------- AI 润色：host 路由 → 本地整理 ----------
   private async polish(text: string): Promise<{ text: string; via: string } | null> {
     const input = text.slice(0, POLISH_MAX_INPUT);
+    // 正文为空：直接填标准模板骨架，不走 AI、不报错
+    if (!input.trim()) return { text: promptTemplate(""), via: "template" };
     try {
       const res = await fetch(POLISH_PATH, {
         method: "POST",
@@ -916,8 +933,17 @@ export class App {
     const secureToggle = appleToggle({ label: t("mail.secure"), checked: true });
     const rememberToggle = appleToggle({ label: t("mail.remember"), checked: false });
     const useSavedToggle = appleToggle({ label: t("mail.useSaved"), checked: false });
-    const status = el("div", { class: "pbx-error", attrs: { role: "status" } });
-    const routeStatus = el("p", { class: "pbx-sub", attrs: { role: "status" }, text: t("mail.routeChecking") });
+    const status = el("div", { class: "pbx-mail-status", attrs: { role: "status", "aria-live": "polite" } });
+    const routeStatus = el("p", { class: "pbx-mail-status is-info", attrs: { role: "status", "aria-live": "polite" }, text: t("mail.routeChecking") });
+    // 状态分色：成功绿、失败红、进行中蓝/中性；发送结果必须在弹窗内明确可见，不静默
+    const setStatus = (text: string, tone: "success" | "error" | "info" | "" = "") => {
+      status.textContent = text;
+      status.className = `pbx-mail-status${tone ? ` is-${tone}` : ""}`;
+    };
+    const setRouteStatus = (category: RouteProbeCategory) => {
+      routeStatus.textContent = routeCategoryMessage(t, category);
+      routeStatus.className = `pbx-mail-status is-${routeStatusTone(category)}`;
+    };
     const portHint = el("p", { class: "pbx-sub", attrs: { role: "status" } });
     const sendBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("mail.send") });
     const testBtn = el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("mail.test") });
@@ -1017,7 +1043,7 @@ export class App {
     // 路由不通时发送按钮仍可点，错误信息按类别明确给出，不笼统让用户重启。
     void (async () => {
       const category = await this.probeMailRoute();
-      routeStatus.textContent = routeCategoryMessage(t, category);
+      setRouteStatus(category);
       try {
         const res = await this.mailFetch(MAIL_CONFIG_PATH);
         if (!res.ok) {
@@ -1027,7 +1053,7 @@ export class App {
         // 健康接口 404 但配置接口通：旧版宿主没有健康接口，路由其实是通的
         if (category === "not-registered") {
           this.mailLast = { ...this.mailLast, category: "ok" };
-          routeStatus.textContent = t("mail.routeOk");
+          setRouteStatus("ok");
         }
         const data = await res.json();
         if (!data || data.configured !== true) return;
@@ -1057,7 +1083,7 @@ export class App {
     const runSend = async (test: boolean) => {
       const to = toInput.value.trim();
       if (!isEmail(to)) {
-        status.textContent = t("mail.badTo");
+        setStatus(t("mail.badTo"), "error");
         toInput.focus();
         return;
       }
@@ -1070,24 +1096,25 @@ export class App {
         pass: passInput.value.replace(/\s+/g, ""),
       };
       if (!useSaved && (!smtp || !smtp.host || !smtp.user || !smtp.pass || !Number.isInteger(smtp.port))) {
-        status.textContent = t("mail.badSmtp");
+        setStatus(t("mail.badSmtp"), "error");
         return;
       }
       if (smtp && ((smtp.port === 465 && !smtp.secure) || (smtp.port === 587 && smtp.secure))) {
-        status.textContent = t("mail.errTlsCombo");
+        setStatus(t("mail.errTlsCombo"), "error");
         return;
       }
       setBusy(true);
-      status.textContent = t(test ? "mail.testing" : "mail.sending");
+      setStatus(t(test ? "mail.testing" : "mail.sending"), "info");
       try {
         // 勾选「记住」：发送/验证前先保存，保存失败明确提示且不继续
         // （修自动备份永远无配置：以前发送成功才存，路由不通时永远存不上）
         if (!useSaved && smtp && rememberToggle.checked) {
           const ok = await this.saveMailConfig(to, smtp);
           if (!ok) {
-            status.textContent = this.mailLast.category && this.mailLast.category !== "ok"
+            setStatus(this.mailLast.category && this.mailLast.category !== "ok"
               ? routeCategoryMessage(t, this.mailLast.category)
-              : t("mail.saveFailed");
+              : t("mail.saveFailed"), "error");
+            if (this.mailLast.category) setRouteStatus(this.mailLast.category);
             return;
           }
           saved = {
@@ -1099,15 +1126,17 @@ export class App {
         }
         const result = await this.sendMailBackup(to, smtp, useSaved, test);
         if (!result.ok) {
-          // 404/403 是路由问题不是 SMTP 问题，按探活类别提示
-          status.textContent = result.status === 404 || result.status === 403
-            ? routeCategoryMessage(t, classifyRouteProbe({ threw: false, status: result.status }))
-            : mailErrorMessage(t, result.status, result.code);
+          // 失败明确红色提示：404/403 是路由问题，其余按 SMTP 分类（认证/连接/TLS/拒收）
+          const category = classifyRouteProbe({ threw: false, status: result.status });
+          setStatus(result.status === 404 || result.status === 403
+            ? routeCategoryMessage(t, category)
+            : mailErrorMessage(t, result.status, result.code), "error");
+          if (result.status === 404 || result.status === 403) setRouteStatus(category);
           return;
         }
-        routeStatus.textContent = t("mail.routeOk");
+        setRouteStatus("ok");
         if (test) {
-          status.textContent = t("mail.verified");
+          setStatus(t("mail.verified"), "success");
           return;
         }
         let rec = loadBackupRecord(this.storage);
@@ -1115,12 +1144,14 @@ export class App {
         rec = recordExport(this.storage, rec, "json");
         rec.lastMailBackupAt = Date.now();
         try { this.storage.setItem(BACKUP_KEY, JSON.stringify(rec)); } catch { /* 忽略 */ }
+        // 成功明确绿色提示并保留弹窗，用户确认后自行关闭，不静默消失
+        setStatus(t("mail.sent", { to }), "success");
         this.notify(t("mail.sent", { to }));
-        overlay.close();
       } catch {
-        // fetch 抛错 = 路径不可达，与 SMTP 配置无关，按类别提示并可复制诊断
-        status.textContent = routeCategoryMessage(t, this.mailLast.category || "unreachable");
-        routeStatus.textContent = status.textContent;
+        // fetch 抛错 = 路径不可达，与 SMTP 配置无关，红色分类提示并可复制诊断
+        const category = this.mailLast.category || "unreachable";
+        setStatus(routeCategoryMessage(t, category), "error");
+        setRouteStatus(category);
       } finally {
         setBusy(false);
       }

@@ -8,6 +8,7 @@ export const CSS = `
   --pbx-accent: #0071E3;
   --pbx-accent-contrast: #ffffff;
   --pbx-danger: #D70015;
+  --pbx-success: #248A3D;
 
   --pbx-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --pbx-font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", "PingFang SC", system-ui, sans-serif;
@@ -57,6 +58,7 @@ export const CSS = `
   [data-promptbox-root] {
     --pbx-accent: #0A84FF;
     --pbx-danger: #FF453A;
+    --pbx-success: #30D158;
     --pbx-panel-bg: color-mix(in srgb, Canvas 74%, transparent);
     --pbx-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 8px -2px rgba(0, 0, 0, 0.5);
     --pbx-shadow-2: 0 1px 1px rgba(0, 0, 0, 0.5), 0 12px 32px -8px rgba(0, 0, 0, 0.62), 0 36px 72px -28px rgba(0, 0, 0, 0.7);
@@ -403,7 +405,7 @@ a.pbx-link:hover { text-decoration: underline; }
   border: 0; border-radius: var(--pbx-r-card); background: var(--pbx-surface);
 }
 
-/* ---------- 菜单 / Toast / 悬浮预览 ---------- */
+/* ---------- 菜单 / Toast ---------- */
 .pbx-menu {
   position: fixed; z-index: 2147483600; min-width: 176px; padding: 5px;
   border-radius: var(--pbx-r-card); border: 0.5px solid var(--pbx-hairline);
@@ -436,16 +438,6 @@ a.pbx-link:hover { text-decoration: underline; }
   border: 0; background: transparent; color: color-mix(in srgb, var(--pbx-accent) 62%, #fff);
   cursor: pointer; font: inherit; font-weight: 600;
 }
-.pbx-hover-preview {
-  position: fixed; z-index: 2147483500; width: min(400px, 86vw); max-height: 320px; overflow: auto;
-  padding: 12px 14px; border-radius: var(--pbx-r-card);
-  border: 0.5px solid var(--pbx-hairline); background: var(--pbx-panel-bg);
-  box-shadow: var(--pbx-shadow-2); backdrop-filter: blur(30px) saturate(190%); -webkit-backdrop-filter: blur(30px) saturate(190%);
-  font-size: var(--pbx-fs-sm); color: CanvasText; pointer-events: auto;
-  animation: pbx-in 150ms var(--pbx-spring);
-}
-.pbx-hover-title { font-weight: 600; margin-bottom: 5px; letter-spacing: -0.01em; }
-
 /* ---------- 拖拽插入线 ---------- */
 .pbx-drop-line { height: 2px; margin: 2px 0; border-radius: var(--pbx-r-pill); background: var(--pbx-accent); }
 
@@ -581,22 +573,13 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-toggle-row:focus-visible { outline: none; box-shadow: var(--pbx-ring); border-radius: var(--pbx-r-control); }
 .pbx-toggle-label { flex: 1; }
 
-/* ---------- 悬浮预览：标题行 + 复制 + 操作提示（2.8） ---------- */
-.pbx-hover-head { display: flex; align-items: flex-start; gap: 8px; }
-.pbx-hover-head .pbx-hover-title { flex: 1; min-width: 0; margin-bottom: 0; }
-.pbx-hover-copy { flex: 0 0 auto; width: 28px; height: 28px; }
-.pbx-hover-hint {
-  margin-top: 8px; padding-top: 7px; border-top: 0.5px solid var(--pbx-hairline-soft);
-  font-size: var(--pbx-fs-2xs); color: var(--pbx-faint);
-}
-.pbx-hover-preview { cursor: pointer; }
 .pbx-tag-option .pbx-menu-check { flex-basis: 16px; }
 .pbx-tag-option.is-selected { font-weight: 600; color: color-mix(in srgb, var(--pbx-accent) 78%, CanvasText); }
 .pbx-deleted-remaining { color: var(--pbx-faint); font-size: var(--pbx-fs-xs); }
 .pbx-var-field { display: flex; flex-direction: column; gap: 5px; }
 
 /* ---------- 变量说明「？」/ 估算小字（2.9） ---------- */
-.pbx-title-icon, .pbx-entry-icon { color: var(--pbx-accent); }
+.pbx-title-icon, .pbx-entry-icon { font-size: 15px; line-height: 1; }
 .pbx-label-row { display: flex; align-items: center; gap: 6px; }
 .pbx-var-help-btn {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
@@ -631,6 +614,45 @@ a.pbx-link:hover { text-decoration: underline; }
   font-size: var(--pbx-fs-xs); color: var(--pbx-faint); text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+
+/* ---------- 预览浏览界面 / 邮件状态（3.0） ---------- */
+.pbx-preview-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 32px; padding: 0 10px; border-radius: var(--pbx-r-control);
+  border: 0; background: transparent; color: var(--pbx-accent);
+  font-size: var(--pbx-fs-sm); font-weight: 500; cursor: pointer; white-space: nowrap;
+  transition: background 100ms var(--pbx-ease), transform 100ms var(--pbx-spring);
+}
+.pbx-preview-btn:hover { background: color-mix(in srgb, var(--pbx-accent) 10%, transparent); }
+.pbx-preview-btn:active { transform: scale(0.96); }
+.pbx-preview-btn:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
+.pbx-preview-dialog { width: min(720px, 94vw); }
+.pbx-preview-tags:empty { display: none; }
+.pbx-preview-text { min-height: 260px; }
+.pbx-unsaved-dot {
+  width: 8px; height: 8px; border-radius: var(--pbx-r-pill);
+  background: var(--pbx-danger); flex: 0 0 auto;
+}
+.pbx-preview-save {
+  display: flex; gap: 2px; padding: 2px; border-radius: var(--pbx-r-control);
+  background: var(--pbx-surface-2); align-self: flex-start; max-width: 100%;
+}
+.pbx-preview-save[hidden] { display: none; }
+.pbx-segmented-btn {
+  min-height: 32px; padding: 0 12px; border: 0; border-radius: calc(var(--pbx-r-control) - 2px);
+  background: transparent; color: var(--pbx-muted); cursor: pointer;
+  font-size: var(--pbx-fs-sm); font-weight: 500; white-space: nowrap;
+  transition: background 140ms var(--pbx-ease), color 140ms var(--pbx-ease), box-shadow 140ms var(--pbx-ease);
+}
+.pbx-segmented-btn.is-active {
+  background: Canvas; color: CanvasText; box-shadow: var(--pbx-shadow-1);
+}
+.pbx-segmented-btn:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
+.pbx-mail-status { font-size: var(--pbx-fs-sm); min-height: 18px; margin: 0; }
+.pbx-mail-status.is-success { color: var(--pbx-success); font-weight: 600; }
+.pbx-mail-status.is-error { color: var(--pbx-danger); font-weight: 500; }
+.pbx-mail-status.is-info { color: var(--pbx-accent); }
 
 @media (prefers-reduced-motion: reduce) {
   [data-promptbox-root] *, [data-promptbox-root] *::before, [data-promptbox-root] *::after {

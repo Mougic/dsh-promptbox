@@ -66,8 +66,6 @@ const ICONS = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3zM12 13v7"/></svg>',
   pinFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7" fill="none"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.5a2.4 2.4 0 1 1 3.6 2.2c-.8.5-1.3 1-1.3 1.9"/><circle cx="12" cy="16.7" r="1" fill="currentColor" stroke="none"/></svg>',
-  // 插件标志：单色线性灯泡 + 光芒 + 灯座（与 icon.svg 同形）
-  bulb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1v1.2M4.6 4.6l1.2 1.2M19.4 4.6l-1.2 1.2M3 12.5h1.6M19.4 12.5H21"/><path d="M15 15c.2-1 .7-1.7 1.5-2.5C17.5 11.6 18 10.3 18 9A6 6 0 0 0 6 9c0 1.3.5 2.6 1.5 3.5.8.8 1.3 1.5 1.5 2.5"/><path d="M9 19h6M10 22h4"/></svg>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -186,7 +184,7 @@ export function openOverlay(opts: OverlayOptions): Overlay {
 }
 
 // ---------- 浮层定位：统一解决“弹出后超出视口/边框、点不到” ----------
-// 所有菜单、悬浮预览、下拉都走它：以锚点矩形为参照，优先放下方，越界就翻转，
+// 所有菜单、下拉都走它：以锚点矩形为参照，优先放下方，越界就翻转，
 // 四边留 8px 安全区，超高时限制高度并内部滚动；resize/scroll 时重定位。
 export function placePopover(el: HTMLElement, rect: DOMRect, opts: { gap?: number; bounds?: DOMRect } = {}): void {
   const gap = opts.gap ?? 4;

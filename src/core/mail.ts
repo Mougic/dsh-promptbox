@@ -26,6 +26,16 @@ export type RouteProbeCategory =
   | "mail-unavailable" // 路由通但 nodemailer 不可加载：邮件组件未装
   | "http-error";      // 其他 HTTP 状态
 
+/** 探活类别 → 状态色调：正常绿、其余红（进行中由界面用 info） */
+export function routeStatusTone(category: RouteProbeCategory): "success" | "error" {
+  return category === "ok" ? "success" : "error";
+}
+
+/** 手动发送/验证结果 → 状态色调：成功绿、失败红 */
+export function mailResultTone(ok: boolean): "success" | "error" {
+  return ok ? "success" : "error";
+}
+
 export function classifyRouteProbe(input: {
   threw: boolean;
   status?: number;

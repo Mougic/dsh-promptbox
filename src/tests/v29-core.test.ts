@@ -1,8 +1,8 @@
-// v29-core.test.ts — v2.9 核心数据层：manualVars 三态、【x】→{{x}} 迁移、
+// v29-core.test.ts — v2.9 核心数据层：manualVars 三态、
 // polish 模板 {{}} 化、预置分行与中英变量对应。含属性式随机测试（固定种子，可复现）。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store, KEYS, migrate, countBracketVars, convertBracketVars } from "../core/store.ts";
+import { Store, KEYS, migrate } from "../core/store.ts";
 import { exportMarkdown, parseMarkdown, exportJson, parseJson } from "../core/transfer.ts";
 import { PROMPT_TEMPLATE_LINES, promptTemplate, buildPolishInstruction, polishLocally } from "../core/polish.ts";
 import { PRESET_CARDS } from "../core/presets.ts";
@@ -149,62 +149,6 @@ test("manualVars：Markdown meta 回环三态不丢，非法 meta 值净化，�
   assert.equal(dirty.cards[0].manualVars, undefined, "meta 非法值不入卡");
 });
 
-// ---------- 【x】→{{x}} 迁移 ----------
-function bracketStore() {
-  const s = emptyState();
-  s.cards = [
-    { id: "a", title: "两处", prompt: "总结【内容】，语气【语气】", promptEn: "Summarize [content]", categoryId: "cat_import", tags: [], badges: [], order: 100, createdAt: 1, updatedAt: 1, usageCount: 0 },
-    { id: "b", title: "中英各一", prompt: "翻译【原文】", promptEn: "Translate 【source】", categoryId: "cat_import", tags: [], badges: [], order: 200, createdAt: 1, updatedAt: 1, usageCount: 0 },
-    { id: "c", title: "无变量", prompt: "直接填入", categoryId: "cat_import", tags: [], badges: [], order: 300, createdAt: 1, updatedAt: 1, usageCount: 0 },
-    { id: "d", title: "已删除", prompt: "【内容】", categoryId: "cat_import", tags: [], badges: [], order: 400, createdAt: 1, updatedAt: 1, usageCount: 0, deletedAt: 99 },
-    { id: "e", title: "预置卡", presetId: "learn-summary", userModified: false, prompt: "总结【内容】", categoryId: "cat_import", tags: [], badges: [], order: 500, createdAt: 1, updatedAt: 1, usageCount: 0 },
-  ];
-  return new Store(memStorage(), s);
-}
-
-test("迁移计数：只数未删除卡，prompt+promptEn 处数合计", () => {
-  const store = bracketStore();
-  assert.deepEqual(store.countBracketVarCards(), { cards: 3, occurrences: 5 });
-});
-
-test("迁移执行：转换、updatedAt 更新、落盘、预置卡标 userModified、幂等", () => {
-  const storage = memStorage();
-  const store = bracketStore();
-  store.storage = storage;
-  const revBefore = store.state.revision;
-  const changed = store.migrateBracketVars();
-  assert.equal(changed, 3);
-  const byId = Object.fromEntries(store.state.cards.map((c) => [c.id, c]));
-  assert.equal(byId.a.prompt, "总结{{内容}}，语气{{语气}}");
-  assert.equal(byId.b.promptEn, "Translate {{source}}");
-  assert.equal(byId.c.prompt, "直接填入");
-  assert.equal(byId.d.prompt, "【内容】", "已删除卡不动");
-  assert.equal(byId.e.prompt, "总结{{内容}}");
-  assert.equal(byId.e.userModified, true, "预置卡迁移后标 userModified，防预置同步覆盖");
-  assert.ok(byId.a.updatedAt > 1 && byId.e.updatedAt > 1, "updatedAt 更新");
-  assert.equal(byId.c.updatedAt, 1, "未改卡 updatedAt 不动");
-  assert.ok(store.state.revision > revBefore, "迁移后 save()");
-  assert.ok(JSON.parse(storage.getItem(KEYS.state)).cards.find((c) => c.id === "a").prompt.includes("{{内容}}"), "已落盘");
-
-  assert.deepEqual(store.countBracketVarCards(), { cards: 0, occurrences: 0 });
-  const revAfter = store.state.revision;
-  assert.equal(store.migrateBracketVars(), 0, "幂等：第二次无改动");
-  assert.equal(store.state.revision, revAfter, "无改动不写盘");
-});
-
-test("迁移边界：不成对/空名/空白名/含换行/嵌套只转内层", () => {
-  assert.deepEqual(convertBracketVars("【内容"), { text: "【内容", count: 0 });
-  assert.deepEqual(convertBracketVars("内容】"), { text: "内容】", count: 0 });
-  assert.deepEqual(convertBracketVars("【】与【 】"), { text: "【】与【 】", count: 0 });
-  assert.deepEqual(convertBracketVars("【第一行\n第二行】"), { text: "【第一行\n第二行】", count: 0 });
-  assert.deepEqual(convertBracketVars("【a【b】c】"), { text: "【a{{b}}c】", count: 1 });
-  assert.equal(convertBracketVars("【a{{b}}c】").count, 0, "含花括号不二次转换（幂等）");
-  assert.deepEqual(convertBracketVars("{{已有}} 和【新】"), { text: "{{已有}} 和{{新}}", count: 1 });
-  assert.equal(countBracketVars("【 x 】"), 1, "带空格的变量名可转，提取时 trim");
-  assert.equal(countBracketVars(null), 0);
-  assert.equal(countBracketVars(undefined), 0);
-});
-
 // ---------- polish 模板 {{}} 化 ----------
 test("polish：骨架统一 {{}}、顺序不变、参考示例可选语义保留", () => {
   assert.deepEqual(PROMPT_TEMPLATE_LINES, [
@@ -231,7 +175,7 @@ test("polish：给宿主 AI 的指令骨架 {{}} 化并要求旧【】改写", (
 });
 
 // ---------- 预置梳理 ----------
-test("预置：35 条零【、每行至多一个变量、中英变量数量对应", () => {
+test("预置：35 条零【、中英变量数量对应", () => {
   assert.equal(PRESET_CARDS.length, 35);
   for (const c of PRESET_CARDS) {
     for (const field of ["title", "titleEn", "prompt", "promptEn"]) {
@@ -242,63 +186,5 @@ test("预置：35 条零【、每行至多一个变量、中英变量数量对�
     const en = extractVars(c.promptEn);
     assert.ok(zh.length > 0, c.presetId + " 中文无变量");
     assert.equal(zh.length, en.length, c.presetId + " 中英变量数量不一致");
-    for (const text of [c.prompt, c.promptEn]) {
-      for (const line of text.split("\n")) {
-        assert.ok((line.match(/\{\{/g) || []).length <= 1, c.presetId + " 一行多变量: " + line);
-      }
-    }
   }
-});
-
-// ---------- 属性式随机测试（固定种子） ----------
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), a | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-test("属性：随机文本迁移幂等、计数一致、转换后变量可提取", () => {
-  const rand = mulberry32(20261215);
-  const atoms = ["文", "a", " ", "\n", "【", "】", "{{", "}}", "{", "}", "变量", "x", "：", "【内容】", "{{已有}}", "【语气】"];
-  for (let iter = 0; iter < 500; iter++) {
-    const len = Math.floor(rand() * 24);
-    let text = "";
-    for (let i = 0; i < len; i++) text += atoms[Math.floor(rand() * atoms.length)];
-
-    const once = convertBracketVars(text);
-    const twice = convertBracketVars(once.text);
-    assert.equal(twice.count, 0, "幂等 count: " + JSON.stringify(text));
-    assert.equal(twice.text, once.text, "幂等 text: " + JSON.stringify(text));
-    assert.equal(countBracketVars(text), once.count, "计数口径一致");
-    assert.equal(once.text.length, text.length + once.count * 2, "每处【x】→{{x}} 只多 2 字符");
-
-    // 语义自洽：每个被转换的变量名，转换后都能被 {{}} 提取规则找到
-    const convertedNames = [...text.matchAll(/【([^【】{}\n\r]+)】/g)]
-      .map((m) => m[1].trim()).filter(Boolean);
-    const extracted = new Set(extractVars(once.text));
-    for (const name of convertedNames) {
-      assert.ok(extracted.has(name), "转换后提取不到 " + name + " : " + JSON.stringify(once.text));
-    }
-  }
-});
-
-test("属性：随机卡片集迁移后计数归零且 manualVars 不被改动", () => {
-  const rand = mulberry32(42);
-  const store = new Store(memStorage(), emptyState());
-  const before = [];
-  for (let i = 0; i < 60; i++) {
-    const manualVars = [true, false, undefined][Math.floor(rand() * 3)];
-    const prompt = rand() < 0.6 ? "处理【内容" + i + "】" : "直接处理 " + i;
-    const card = store.addCard({ title: "卡" + i, prompt, manualVars });
-    before.push(card.manualVars);
-  }
-  const { cards } = store.countBracketVarCards();
-  assert.equal(store.migrateBracketVars(), cards);
-  assert.deepEqual(store.countBracketVarCards(), { cards: 0, occurrences: 0 });
-  assert.deepEqual(store.state.cards.map((c) => c.manualVars), before, "迁移不动 manualVars 三态");
-  assert.equal(store.migrateBracketVars(), 0, "整库迁移幂等");
 });

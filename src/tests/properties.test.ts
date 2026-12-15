@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store, emptyState, KEYS, BUILTIN_IDS, normalizeCategories, searchCards, buildTagIndex, migrate } from "../core/store.ts";
 import { exportMarkdown, parseMarkdown, exportJson, parseJson, escapeHtml, sanitizeJson, sanitizeTagColors } from "../core/transfer.ts";
-import { mergePresets } from "../core/presets.ts";
+import { seedPresets } from "../core/presets.ts";
 import { visibleCards, sortCards, categoryCards, stepIndex, windowLimit, clampPopover, markdownBlocks, matchRanges } from "../client/logic.ts";
 import { compareVersions } from "../core/version.ts";
 
@@ -236,13 +236,13 @@ test("属性：软删/恢复/保留期清理的可见性", () => {
 
 // ---------- INV-08 分类删除规则：内置永不可删，用户分类删除只软删其卡 ----------
 test("属性：内置分类拒绝删除；用户分类删除后卡片进最近删除", () => {
-  const seeded = mergePresets(emptyState(), 2).state;
+  const seeded = seedPresets(emptyState(), 2).state;
   const store = new Store(memStorage(), seeded);
   for (const cat of store.state.categories.filter((c) => c.builtin)) {
     assert.throws(() => store.removeCategory(cat.id), /NOT_DELETABLE/, `内置分类 ${cat.id} 可删是缺陷`);
   }
   for (let k = 0; k < 60; k++) {
-    const s = new Store(memStorage(), mergePresets(emptyState(), 2).state);
+    const s = new Store(memStorage(), seedPresets(emptyState(), 2).state);
     const cat = s.addCategory("用户分类" + k);
     const ids: string[] = [];
     for (let i = 0, n = int(4) + 1; i < n; i++) ids.push(s.addCard({ title: "卡" + i, prompt: "p", categoryId: cat.id }).id);

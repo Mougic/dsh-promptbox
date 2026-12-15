@@ -33,6 +33,7 @@ export function defaultUI() {
     draftConflictUntil: 0, // 「不再询问」5 分钟复用的时间戳
     sortByCategory: {}, // 缺省按使用频率降序；拖拽后写 manual
     layoutMode: "standard", // "standard" | "compact"
+    lastPreviewInsertMode: "replace", // 预览界面上次追加/替换选择
   };
 }
 

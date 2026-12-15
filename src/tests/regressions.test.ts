@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Store, emptyState, searchCards, KEYS } from "../core/store.ts";
 import { exportMarkdown, parseMarkdown } from "../core/transfer.ts";
-import { mergePresets } from "../core/presets.ts";
+import { seedPresets } from "../core/presets.ts";
 import { loadBackupRecord, markBackupReminded, needsBackupReminder, recordExport, BACKUP_KEY } from "../core/prefs.ts";
 
 function memStorage() {
@@ -18,7 +18,7 @@ function memStorage() {
 
 function seededStore() {
   const storage = memStorage();
-  const store = new Store(storage, mergePresets(emptyState(), 2).state);
+  const store = new Store(storage, seedPresets(emptyState(), 2).state);
   return { storage, store };
 }
 
@@ -27,7 +27,7 @@ test("导出包含快捷区卡片（收藏副本不再丢失）", () => {
   const card = store.addCard({ title: "我的提示词", prompt: "正文" });
   store.favoriteCard(card.id);
   const md = exportMarkdown(store.state);
-  assert.ok(md.includes("## 分类：快捷区"), "快捷区分节被导出");
+  assert.ok(md.includes("## 分类：⚡ 快捷区"), "快捷区分节被导出");
   assert.ok(md.includes("我的提示词"));
   // 回环：导入后仍能读到该卡
   const parsed = parseMarkdown(md);

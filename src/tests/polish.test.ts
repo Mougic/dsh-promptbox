@@ -23,14 +23,14 @@ test("extractText：兼容字符串 / text / content / choices 形态", () => {
   assert.equal(extractText(null), null);
 });
 
-test("polishLocally：套用标准提示词模板，空输入返回 null", () => {
+test("polishLocally：套用标准提示词模板，空输入返回模板骨架", () => {
   const r = polishLocally("  帮我   写总结 ");
   assert.equal(r.via, "local");
   for (const field of ["{{角色}}：", "{{背景/上下文}}：", "{{任务目标}}：", "{{输入内容}}：", "{{约束要求}}：", "{{输出格式}}：", "{{验收标准}}：", "{{参考示例}}（可选）"]) {
     assert.ok(r.text.includes(field), "缺字段 " + field);
   }
   assert.ok(r.text.includes("帮我   写总结"), "原文完整进入 {{输入内容}}");
-  assert.equal(polishLocally("   "), null);
+  assert.ok(polishLocally("   ").text.includes("{{输入内容}}："));
 });
 
 test("请求校验：只放行 loopback 的 POST", () => {

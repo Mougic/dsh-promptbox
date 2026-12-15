@@ -18,8 +18,6 @@ export interface Card {
   /** 预置卡内容的指纹：与当前预置比对，判断「预置本身是否变过」 */
   presetHash?: string;
   userModified?: boolean;
-  /** 预置卡有更新但用户已修改，升级时不覆盖时的提示标记（规格 3.8） */
-  presetHasUpdate?: boolean;
   title: string;
   titleEn?: string;
   prompt: string;
@@ -27,6 +25,10 @@ export interface Card {
   categoryId: string;
   tags: string[];
   badges: string[];
+  /** 预置标签的英文对应项（与 badges 一一对应；用户卡可缺省） */
+  badgesEn?: string[];
+  /** 标签英文对应项（导入/导出保留；界面筛选仍以 tags 为准） */
+  tagsEn?: string[];
   order: number;
   createdAt: number;
   updatedAt: number;
@@ -90,4 +92,6 @@ export interface UIPrefs {
   layoutMode?: "standard" | "compact";
   /** 徽标颜色自定义：tag/badge 名 → hex 色值（全局同名标签统一） */
   tagColors?: Record<string, string>;
+  /** 预览浏览界面上次使用的填入方式（追加 / 替换），下次高亮默认 */
+  lastPreviewInsertMode?: "append" | "replace";
 }

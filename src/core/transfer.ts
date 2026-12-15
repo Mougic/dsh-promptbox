@@ -65,7 +65,7 @@ export function exportMarkdown(state, now = Date.now()) {
     if (!cards.length) continue;
     lines.push("## 分类：" + cat.name);
     for (const c of cards) {
-      const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
+      const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, badgesEn: c.badgesEn, tagsEn: c.tagsEn, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
       if (typeof c.manualVars === "boolean") md.manualVars = c.manualVars;
       // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
       // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
@@ -134,6 +134,8 @@ export function parseMarkdown(text) {
         cur.promptEn = meta.promptEn;
         cur.tags = Array.isArray(meta.tags) ? meta.tags : [];
         cur.badges = Array.isArray(meta.badges) ? meta.badges : [];
+        cur.badgesEn = Array.isArray(meta.badgesEn) ? meta.badgesEn : undefined;
+        cur.tagsEn = Array.isArray(meta.tagsEn) ? meta.tagsEn : undefined;
         cur.order = meta.order;
         cur.createdAt = meta.createdAt;
         cur.updatedAt = meta.updatedAt;

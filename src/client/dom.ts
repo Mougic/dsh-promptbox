@@ -108,6 +108,8 @@ export interface ComposerSelection {
   textLength: number;
   /** contenteditable 的 Range 克隆（能还原就优先用它，偏移只是兜底/校验） */
   range: Range | null;
+  /** 手动选中的原文；插入时用它校验/重定位偏移，避免文本变化后误替换 */
+  selectedText?: string;
 }
 
 /**
@@ -126,7 +128,7 @@ export function snapshotComposerSelection(composer: Composer): ComposerSelection
       const start = el.selectionStart;
       const end = el.selectionEnd;
       if (typeof start === "number" && typeof end === "number" && end > start) {
-        return { ...base, manual: true, start, end };
+        return { ...base, manual: true, start, end, selectedText: composerText(composer).slice(start, end) };
       }
       return base;
     }
@@ -142,6 +144,7 @@ export function snapshotComposerSelection(composer: Composer): ComposerSelection
     return {
       ...base, manual: true, start, end,
       range: typeof range.cloneRange === "function" ? range.cloneRange() : null,
+      selectedText: range.toString(),
     };
   } catch {
     return base;
@@ -162,17 +165,38 @@ function textOffsetWithin(el: any, node: Node, offset: number): number {
   }
 }
 
-/** 快照在插入时是否仍可信：同一元素、手动选区、全文长度未变 */
+/**
+ * 把快照选区重定位到当前全文（纯函数，供测试）。
+ * 原偏移处仍是选中原文时直接用；全文长度变化但选中原文在新全文中唯一出现时，
+ * 用唯一出现位置；多处出现或找不到则返回 null，上层退回全量替换，绝不猜。
+ */
+export function resolveSelectionOffsets(
+  existing: string,
+  snapshot: Pick<ComposerSelection, "manual" | "start" | "end" | "selectedText"> | null | undefined,
+): { start: number; end: number } | null {
+  if (!snapshot?.manual) return null;
+  const { start, end, selectedText } = snapshot;
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) return null;
+  if (typeof selectedText === "string" && selectedText) {
+    if (existing.slice(start, end) === selectedText) return { start, end };
+    const first = existing.indexOf(selectedText);
+    if (first < 0 || existing.indexOf(selectedText, first + 1) >= 0) return null;
+    return { start: first, end: first + selectedText.length };
+  }
+  return end <= existing.length ? { start, end } : null;
+}
+
+/** 快照在插入时是否仍可信：同一元素、手动选区、且能重定位到当前全文 */
 function usableSelection(
   composer: Composer,
   snapshot: ComposerSelection | null | undefined,
-  existingLength: number,
+  existing: string,
 ): ComposerSelection | null {
   if (!snapshot || !snapshot.manual) return null;
   if (snapshot.el !== composer.el || snapshot.kind !== composer.kind) return null;
-  if (snapshot.textLength !== existingLength) return null;
-  if (snapshot.start < 0 || snapshot.end <= snapshot.start || snapshot.end > existingLength) return null;
-  return snapshot;
+  const offsets = resolveSelectionOffsets(existing, snapshot);
+  if (!offsets) return null;
+  return { ...snapshot, ...offsets, textLength: existing.length };
 }
 
 /** 校验用宽松比较：contenteditable 的 innerText 会吞尾换行、把 nbsp 显示成空格 */
@@ -284,6 +308,25 @@ function dispatchInsertEvents(el: any, expected: string): void {
     /* 派发失败不阻断赋值 */
   }
   el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/**
+ * 受控组件（React 等）会拦截普通 value 赋值并在重渲染时回滚；
+ * 用原型链上的原生 setter 写入，再派发 input，框架才能感知变化。
+ */
+function assignTextareaValue(el: any, value: string): void {
+  try {
+    const proto = Object.getPrototypeOf(el);
+    const setter = proto && Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (typeof setter === "function") {
+      setter.call(el, value);
+      return;
+    }
+  } catch {
+    /* 落到普通赋值 */
+  }
+  el.value = value;
 }
 
 export interface InsertResult {
@@ -311,7 +354,7 @@ export function insertIntoComposer(
   const el = composer.el as any;
   try {
     const existing = composerText(composer);
-    const sel = mode === "replace" ? usableSelection(composer, snapshot, existing.length) : null;
+    const sel = mode === "replace" ? usableSelection(composer, snapshot, existing) : null;
     const expected = mode === "append"
       ? composeInsertText(existing, text, "append")
       : computeReplaceResult(existing, text, sel ? sel.start : -1, sel ? sel.end : -1);
@@ -327,13 +370,14 @@ export function insertIntoComposer(
         } else {
           el.setRangeText(text, 0, existing.length, "end");
         }
-        el.dispatchEvent(new Event("input", { bubbles: true }));
+        dispatchInsertEvents(el, mode === "append" ? expected.slice(existing.length) : text);
         if (sameComposerText(el.value || "", expected)) {
           return { via: "setRangeText", ok: true, degraded: false };
         }
         // setRangeText 未生效（受控组件拦截等）：降级赋值
       }
-      el.value = expected;
+      assignTextareaValue(el, expected);
+      try { el.setSelectionRange?.(expected.length, expected.length); } catch { /* 忽略 */ }
       dispatchInsertEvents(el, expected);
       return { via: "assign", ok: sameComposerText(el.value || "", expected), degraded: true };
     }
@@ -354,6 +398,43 @@ export function insertIntoComposer(
     return { via: "assign", ok: editableMatches(composer, expected), degraded: true };
   } catch {
     return { via: "none", ok: false, degraded: false };
+  }
+}
+
+/**
+ * 剪贴板兜底：优先 Clipboard API，权限/焦点不满足时退回临时 textarea + execCommand。
+ * 返回是否真的复制成功，上层据此提示「已复制请粘贴」或失败，绝不假装成功。
+ */
+export async function copyTextToClipboard(
+  text: string,
+  doc: Document | null = typeof document === "undefined" ? null : document,
+): Promise<boolean> {
+  const value = String(text ?? "");
+  try {
+    const clipboard = (doc as any)?.defaultView?.navigator?.clipboard || (globalThis as any).navigator?.clipboard;
+    if (clipboard?.writeText) {
+      await clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    /* 继续走 execCommand 兜底 */
+  }
+  if (!doc?.body || typeof doc.execCommand !== "function") return false;
+  const area = doc.createElement("textarea");
+  area.value = value;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.opacity = "0";
+  area.style.pointerEvents = "none";
+  (doc.body as any).appendChild ? doc.body.appendChild(area) : (doc.body as any).append(area);
+  try {
+    area.focus?.();
+    area.select();
+    return Boolean(doc.execCommand("copy"));
+  } catch {
+    return false;
+  } finally {
+    area.remove();
   }
 }
 

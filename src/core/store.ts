@@ -41,7 +41,7 @@ export function emptyState() {
     version: 1 as const,
     revision: 0,
     categories: [
-      { id: BUILTIN_IDS.quick, name: "快捷区", nameEn: "Quick Access", builtin: "quick" as const, order: 0 },
+      { id: BUILTIN_IDS.quick, name: "⚡ 快捷区", nameEn: "⚡ Quick Access", builtin: "quick" as const, order: 0 },
       { id: BUILTIN_IDS.all, name: "全部", nameEn: "All", builtin: "all" as const, order: 1 },
       { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import" as const, order: 999900 },
     ],
@@ -89,11 +89,12 @@ export function normalizeCategories(state: any): boolean {
       return;
     }
     cur.builtin = builtin;
-    if (builtin !== "primary" || !String(cur.name || "").trim()) cur.name = name;
+    // 已有分类名原样保留（旧用户升级零变化）；只有空名才补默认名
+    if (!String(cur.name || "").trim()) cur.name = name;
     if (!cur.nameEn) cur.nameEn = nameEn;
     if (cur.order === undefined || cur.order === null) cur.order = order;
   };
-  ensure(BUILTIN_IDS.quick, "快捷区", "Quick Access", "quick", 0);
+  ensure(BUILTIN_IDS.quick, "⚡ 快捷区", "⚡ Quick Access", "quick", 0);
   ensure(BUILTIN_IDS.all, "全部", "All", "all", 1);
   ensure(BUILTIN_IDS.import, "新导入", "New Imports", "import", 999900);
 
@@ -129,7 +130,8 @@ export function migrate(raw, storage: any, now = Date.now()) {
     for (const name of p.categories) {
       if (!name || categories.some((c) => c.name === name)) continue;
       // 与预置主 Tab 同名的旧分类：复用预置 id（避免迁移后出现两个同名 Tab，规格 3.8）
-      const preset = PRESET_TABS.find((t) => t.name === name && t.builtin === "primary");
+      const plain = (v: string) => v.replace(/^[\p{Extended_Pictographic}\p{So}\p{Sk}\uFE0F\u200D\s]+/u, "").trim();
+      const preset = PRESET_TABS.find((t) => t.builtin === "primary" && (t.name === name || plain(t.name) === plain(name)));
       const id = preset ? preset.id : genId("cat");
       catMap.set(name, id);
       categories.push({ id, name, nameEn: preset?.nameEn, builtin: preset?.builtin, order: ord * 100 } as any);
@@ -156,32 +158,6 @@ export function migrate(raw, storage: any, now = Date.now()) {
 
 function importTab() {
   return { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import", order: 999900 };
-}
-
-// ---------- 【变量】→{{变量}} 一键迁移（v2.9） ----------
-// 只转成对的【x】：x 非空（去空白后）、不含【】、换行与花括号。
-// 排除花括号是为了幂等：【a【b】c】只转内层【b】，外层含 {{ }} 不再二次转换；
-// 也避免生成 {{变量}} 提取规则（[^{}]*）无法识别的占位符。
-const BRACKET_VAR_RE = /【([^【】{}\n\r]+)】/g;
-
-/** 文本中可迁移的【x】处数（与 convertBracketVars 同一口径） */
-export function countBracketVars(text: unknown): number {
-  let n = 0;
-  for (const m of String(text ?? "").matchAll(BRACKET_VAR_RE)) {
-    if (m[1].trim()) n++;
-  }
-  return n;
-}
-
-/** 把文本中成对的【x】转成 {{x}}；不成对/含换行/空白名原样保留。返回新文本与转换处数。 */
-export function convertBracketVars(text: unknown): { text: string; count: number } {
-  let count = 0;
-  const out = String(text ?? "").replace(BRACKET_VAR_RE, (whole, name: string) => {
-    if (!name.trim()) return whole;
-    count++;
-    return "{{" + name + "}}";
-  });
-  return { text: out, count };
 }
 
 // ---------- 标签索引（规格 3.2②） ----------
@@ -344,41 +320,6 @@ export class Store {
     return n;
   }
 
-  // ---------- 【变量】→{{变量}} 一键迁移（v2.9） ----------
-  // 只统计未删除卡片的 prompt / promptEn；occurrences 为可转换处数总和。
-  countBracketVarCards(): { cards: number; occurrences: number } {
-    let cards = 0;
-    let occurrences = 0;
-    for (const c of this.state.cards) {
-      if (c.deletedAt) continue;
-      const n = countBracketVars(c.prompt) + countBracketVars(c.promptEn);
-      if (n > 0) { cards++; occurrences += n; }
-    }
-    return { cards, occurrences };
-  }
-
-  // 执行迁移，返回改动卡数；无改动时不写盘（revision 不空转）。
-  // 预置卡被迁移后标 userModified=true：否则下次预置内容变化时 mergePresets
-  // 会按「未修改」同步覆盖迁移结果；标过后改为 presetHasUpdate 提示、不覆盖。
-  // manualVars 不动：undefined 的卡迁移后按正文 {{变量}} 自动判定弹窗。
-  migrateBracketVars(): number {
-    const now = Date.now();
-    let changed = 0;
-    for (const c of this.state.cards) {
-      if (c.deletedAt) continue;
-      const zh = convertBracketVars(c.prompt);
-      const en = convertBracketVars(c.promptEn);
-      if (!zh.count && !en.count) continue;
-      c.prompt = zh.text;
-      if (typeof c.promptEn === "string") c.promptEn = en.text;
-      c.updatedAt = now;
-      if (c.presetId) c.userModified = true;
-      changed++;
-    }
-    if (changed) this.save();
-    return changed;
-  }
-
   // 卡片
   addCard(data: any): Card {
     // 标题必填（规格 3.3：空不允许保存），与 updateCard 口径一致
@@ -391,7 +332,8 @@ export class Store {
       id: genId("pp"), title: data.title, prompt: data.prompt || "",
       titleEn: data.titleEn, promptEn: data.promptEn,
       categoryId: data.categoryId, tags: dedupe(data.tags || []),
-      badges: data.badges || [], order: nextOrder(this.state.cards, data.categoryId),
+      badges: data.badges || [], badgesEn: data.badgesEn, tagsEn: data.tagsEn,
+      order: nextOrder(this.state.cards, data.categoryId),
       createdAt: now, updatedAt: now, usageCount: 0,
       presetId: data.presetId, presetVersion: data.presetVersion,
       userModified: data.userModified, sourceCardId: data.sourceCardId,
@@ -413,6 +355,10 @@ export class Store {
     if (patch.titleEn != null) c.titleEn = patch.titleEn;
     if (patch.promptEn != null) c.promptEn = patch.promptEn;
     if (patch.tags != null) c.tags = dedupe(patch.tags);
+    if (patch.badges != null) c.badges = patch.badges;
+    if (patch.badgesEn != null) c.badgesEn = patch.badgesEn;
+    if (patch.tagsEn != null) c.tagsEn = patch.tagsEn;
+    if (typeof patch.pinned === "boolean") c.pinned = patch.pinned;
     if (patch.categoryId != null) c.categoryId = patch.categoryId;
     if (patch.manualVars === null) delete c.manualVars; // 清除显式设置，回到自动判定
     else if (typeof patch.manualVars === "boolean") c.manualVars = patch.manualVars;
@@ -489,7 +435,7 @@ export class Store {
     const siblings = this.state.cards.filter((c) => !c.deletedAt && c.categoryId === src.categoryId && /^副本( \d+)?$/.test(c.title));
     n = siblings.length + 1;
     title = n === 1 ? "副本" : "副本 " + n;
-    const copy = { ...src, id: genId("pp"), title, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined };
+    const copy = { ...src, id: genId("pp"), title, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined, presetId: undefined, presetVersion: undefined, userModified: undefined };
     this.state.cards.push(copy);
     // 仅当相邻 order 差 < 1 时才全量重排（规格 2.6），避免打乱用户拖拽后的顺序
     if (needsReorder(this.state.cards, src.categoryId)) normalizeOrder(this.state.cards, src.categoryId);
@@ -504,7 +450,9 @@ export class Store {
     if (existing) return existing;
     const copy = this.addCard({
       title: src.title, prompt: src.prompt, titleEn: src.titleEn, promptEn: src.promptEn,
-      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges], sourceCardId: id, manualVars: src.manualVars,
+      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges],
+      badgesEn: src.badgesEn ? [...src.badgesEn] : undefined, tagsEn: src.tagsEn ? [...src.tagsEn] : undefined,
+      sourceCardId: id, manualVars: src.manualVars,
     });
     return copy;
   }
@@ -610,20 +558,43 @@ export class Store {
     return cards.length;
   }
 
-  // 使用频次口径（2.7）：单击填入才 +1，5 秒内去重
+  // 使用频次口径（2.7）：单击填入才 +1，5 秒内去重。
+  // 从快捷副本填入时源卡同步 +1，快捷区按源卡频率排序才不会越用越靠后。
   recordUsage(id, now = Date.now()) {
     const c = this.state.cards.find((x) => x.id === id);
     if (!c) return;
     if (c.lastUsedAt && now - c.lastUsedAt < 5000) return;
     c.usageCount += 1;
     c.lastUsedAt = now;
+    const source = c.sourceCardId ? this.state.cards.find((x) => x.id === c.sourceCardId) : undefined;
+    if (source && source.id !== c.id) {
+      source.usageCount = Math.max(source.usageCount || 0, c.usageCount);
+      source.lastUsedAt = now;
+    }
     this.save();
   }
 
-  // 快捷区排序（2.7）：usageCount desc → lastUsedAt desc → order asc
+  // 快捷区排序：固定卡最前（按源卡固定判定），其余按源卡使用频率降序
   quickAccessCards() {
+    const byId = new Map<string, Card>(this.state.cards.map((c) => [c.id, c]));
+    const effective = (card: any) => {
+      const source = card.sourceCardId ? byId.get(card.sourceCardId) : undefined;
+      return {
+        pinned: Boolean(card.pinned || source?.pinned),
+        usage: Math.max(card.usageCount || 0, source?.usageCount || 0),
+        lastUsedAt: Math.max(card.lastUsedAt || 0, source?.lastUsedAt || 0),
+      };
+    };
     return this.state.cards.filter((c) => !c.deletedAt && c.categoryId === BUILTIN_IDS.quick)
-      .sort((a, b) => b.usageCount - a.usageCount || (b.lastUsedAt || 0) - (a.lastUsedAt || 0) || a.order - b.order);
+      .sort((a, b) => {
+        const ea = effective(a);
+        const eb = effective(b);
+        return Number(eb.pinned) - Number(ea.pinned)
+          || (ea.pinned && eb.pinned ? a.order - b.order : 0)
+          || eb.usage - ea.usage
+          || eb.lastUsedAt - ea.lastUsedAt
+          || a.order - b.order;
+      });
   }
 
   // ---------- 导入（规格 2.8 / 3.7） ----------
@@ -661,6 +632,8 @@ export class Store {
         id: keepId, title: inc.title, titleEn: inc.titleEn,
         prompt: inc.prompt || "", promptEn: inc.promptEn,
         categoryId, tags: dedupe(inc.tags || []), badges: inc.badges || [],
+        badgesEn: Array.isArray(inc.badgesEn) ? inc.badgesEn : undefined,
+        tagsEn: Array.isArray(inc.tagsEn) ? inc.tagsEn : undefined,
         order: nextOrder(this.state.cards, categoryId),
         createdAt: inc.createdAt || Date.now(), updatedAt: Date.now(), usageCount: 0,
         presetId: inc.presetId, sourceCardId: inc.sourceCardId,

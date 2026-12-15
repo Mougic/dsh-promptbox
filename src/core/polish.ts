@@ -73,8 +73,8 @@ export function extractText(r: unknown): string | null {
  * 本地降级（宿主 AI 不可用时）：直接套用标准模板，原文进 {{输入内容}}。
  * 不经网络，永远可用，且与 AI 版本输出同一份骨架。
  */
-export function polishLocally(text: string): { text: string; via: "local" } | null {
+export function polishLocally(text: string): { text: string; via: "local" } {
   const input = String(text ?? "").trim();
-  if (!input) return null;
+  // 正文为空不是失败：直接给标准模板骨架，让用户在编辑框里逐项填写。
   return { text: promptTemplate(input), via: "local" };
 }

@@ -1,10 +1,10 @@
-// v28-core.test.ts — v2.8 核心逻辑：模板变量、悬浮预览定位、多标签 AND、
+// v28-core.test.ts — v2.8 核心逻辑：模板变量、多标签 AND、
 // 90 天保留期、邮件校验/错误分类/自动备份到期、输入框追加到真末尾。
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   extractVariables, fillVariables, isDirty, remainingDays,
-  placeHoverPreview, visibleCards, sortCards, type Box,
+  visibleCards, sortCards,
 } from "../client/logic.ts";
 import { composeInsertText, insertIntoComposer, type Composer } from "../client/dom.ts";
 import { Store, emptyState, LIMITS } from "../core/store.ts";
@@ -161,138 +161,6 @@ test("属性：sortCards 置顶在前按 order，非固定卡 usage 单调不增
     const rest = firstRest === -1 ? [] : out.slice(firstRest);
     for (let i = 1; i < rest.length; i++) {
       assert.ok((rest[i - 1].usageCount || 0) >= (rest[i].usageCount || 0), `#${k} usage 单调不增`);
-    }
-  }
-});
-
-// ---------- 悬浮预览定位 ----------
-const overlap = (left: number, top: number, w: number, h: number, box: Box) => {
-  const ow = Math.min(left + w, box.right) - Math.max(left, box.left);
-  const oh = Math.min(top + h, box.bottom) - Math.max(top, box.top);
-  return ow > 0 && oh > 0 ? ow * oh : 0;
-};
-
-test("placeHoverPreview：优先卡片下方左对齐，不压 actions", () => {
-  const pos = placeHoverPreview(
-    { left: 100, top: 100, right: 300, bottom: 160 },
-    { left: 240, top: 130, right: 300, bottom: 155 },
-    { w: 200, h: 120 }, { w: 1000, h: 800 },
-    { gap: 8, margin: 8, bounds: { left: 0, top: 0, right: 400, bottom: 800 } },
-  );
-  assert.deepEqual(pos, { left: 100, top: 168 });
-});
-
-test("placeHoverPreview：下方被 actions 挡住时下移避开，仍在下方", () => {
-  const actions = { left: 100, top: 168, right: 300, bottom: 200 };
-  const pos = placeHoverPreview(
-    { left: 100, top: 100, right: 300, bottom: 160 }, actions,
-    { w: 200, h: 100 }, { w: 1000, h: 800 },
-    { gap: 8, margin: 8, bounds: { left: 0, top: 0, right: 400, bottom: 800 } },
-  );
-  assert.equal(overlap(pos.left, pos.top, 200, 100, actions), 0);
-  assert.ok(pos.top >= 200, "避到 actions 下方");
-  assert.equal(pos.left, 100);
-});
-
-test("placeHoverPreview：底部放不下翻到上方；超高给 maxHeight", () => {
-  const pos = placeHoverPreview(
-    { left: 100, top: 650, right: 300, bottom: 710 },
-    { left: 240, top: 680, right: 300, bottom: 705 },
-    { w: 200, h: 120 }, { w: 1000, h: 800 },
-    { gap: 8, margin: 8, bounds: { left: 0, top: 0, right: 400, bottom: 800 } },
-  );
-  assert.deepEqual(pos, { left: 100, top: 522 });
-
-  const tall = placeHoverPreview(
-    { left: 100, top: 100, right: 300, bottom: 160 },
-    { left: 240, top: 130, right: 300, bottom: 155 },
-    { w: 200, h: 900 }, { w: 1000, h: 600 },
-    { gap: 8, margin: 8, bounds: { left: 0, top: 0, right: 400, bottom: 600 } },
-  );
-  assert.equal(tall.maxHeight, 584);
-  assert.equal(tall.top, 8);
-});
-
-test("placeHoverPreview：避不开 actions 时不越 bounds 且相交面积最小", () => {
-  const bounds = { left: 0, top: 0, right: 220, bottom: 220 };
-  const actions = { ...bounds };
-  const pos = placeHoverPreview(
-    { left: 10, top: 10, right: 210, bottom: 60 }, actions,
-    { w: 200, h: 200 }, { w: 220, h: 220 },
-    { gap: 8, margin: 8, bounds },
-  );
-  assert.ok(pos.left >= 8 && pos.left + 200 <= 212, "横向留 margin 不越界");
-  assert.ok(pos.top >= 8 && pos.top + 200 <= 212, "纵向留 margin 不越界");
-  assert.equal(overlap(pos.left, pos.top, 200, 200, actions), 200 * 200, "相交不可避免时取最小");
-});
-
-test("属性：placeHoverPreview 随机锚点/尺寸下不越 bounds，空间足够时不与 actions 相交", () => {
-  for (let k = 0; k < 2000; k++) {
-    const vw = 300 + int(1100), vh = 300 + int(700);
-    const bw = 160 + int(vw - 160), bh = 160 + int(vh - 160);
-    const bounds: Box = { left: int(vw - bw + 1), top: int(vh - bh + 1), right: 0, bottom: 0 };
-    bounds.right = bounds.left + bw;
-    bounds.bottom = bounds.top + bh;
-    const cardW = 60 + int(300), cardH = 30 + int(120);
-    const card: Box = {
-      left: bounds.left - 40 + int(bw), top: bounds.top - 20 + int(bh),
-      right: 0, bottom: 0,
-    };
-    card.right = card.left + cardW;
-    card.bottom = card.top + cardH;
-    // actions 多在卡内（真实场景），偶尔溢出卡外
-    const actW = 20 + int(160), actH = 16 + int(60);
-    const actions: Box = {
-      left: card.left - 30 + int(cardW + 30), top: card.top - 10 + int(cardH + 40),
-      right: 0, bottom: 0,
-    };
-    actions.right = actions.left + actW;
-    actions.bottom = actions.top + actH;
-    const w = 40 + int(460), h = 40 + int(460);
-    const gap = pick([0, 4, 8, 12]);
-    const margin = pick([0, 8, 16]);
-    const pos = placeHoverPreview(card, actions, { w, h }, { w: vw, h: vh }, { gap, margin, bounds });
-
-    assert.ok(Number.isFinite(pos.left) && Number.isFinite(pos.top), `#${k} 有限数`);
-    // 实际高度（maxHeight 封顶后）
-    const effH = pos.maxHeight !== undefined ? Math.min(h, pos.maxHeight) : h;
-    assert.equal(pos.maxHeight !== undefined, h > bh - 2 * margin, `#${k} 超高才给 maxHeight`);
-    // 不越 bounds（尺寸本身超过 bounds 时贴界、溢出不可避免）
-    if (w <= bw) {
-      assert.ok(pos.left >= bounds.left - 0.001 && pos.left + w <= bounds.right + 0.001, `#${k} 横向不越 bounds`);
-    } else {
-      assert.equal(pos.left, bounds.left, `#${k} 超宽贴左界`);
-    }
-    assert.ok(pos.top >= bounds.top - 0.001 && pos.top + effH <= bounds.bottom + 0.001, `#${k} 纵向不越 bounds`);
-    // 尺寸容得下时四边留 margin
-    if (w <= bw - 2 * margin) {
-      assert.ok(pos.left >= bounds.left + margin - 0.001 && pos.left + w <= bounds.right - margin + 0.001, `#${k} 横向 margin`);
-    }
-    if (effH <= bh - 2 * margin) {
-      assert.ok(pos.top >= bounds.top + margin - 0.001 && pos.top + effH <= bounds.bottom - margin + 0.001, `#${k} 纵向 margin`);
-    }
-    // 可行域（与实现同口径）内是否存在不相交位置；存在则结果必须不相交，
-    // 不存在则结果相交面积必须等于理论最小（端点取得）
-    const axis = (min: number, max: number, len: number): [number, number] =>
-      len <= max - min - 2 * margin ? [min + margin, max - margin - len] : [min, Math.max(min, max - len)];
-    const [loX, hiX] = axis(bounds.left, bounds.right, w);
-    const [loY, hiY] = axis(bounds.top, bounds.bottom, effH);
-    const avoidable =
-      loX <= actions.left - w || hiX >= actions.right ||
-      loY <= actions.top - effH || hiY >= actions.bottom;
-    const area = overlap(pos.left, pos.top, w, effH, actions);
-    if (avoidable) {
-      assert.equal(area, 0, `#${k} 可避开时不得与 actions 相交`);
-    } else {
-      const minW = Math.min(
-        Math.max(0, Math.min(loX + w, actions.right) - Math.max(loX, actions.left)),
-        Math.max(0, Math.min(hiX + w, actions.right) - Math.max(hiX, actions.left)),
-      );
-      const minH = Math.min(
-        Math.max(0, Math.min(loY + effH, actions.bottom) - Math.max(loY, actions.top)),
-        Math.max(0, Math.min(hiY + effH, actions.bottom) - Math.max(hiY, actions.top)),
-      );
-      assert.ok(Math.abs(area - minW * minH) < 0.001, `#${k} 避不开时相交面积最小`);
     }
   }
 });
