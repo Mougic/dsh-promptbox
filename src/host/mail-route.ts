@@ -7,13 +7,13 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
-  MAIL_CONFIG_PATH, MAIL_MAX_BODY, MAIL_PATH, classifyMailError,
+  MAIL_CONFIG_PATH, MAIL_HEALTH_PATH, MAIL_MAX_BODY, MAIL_PATH, classifyMailError,
   validateMailConfig, validateMailPayload, type MailConfig,
 } from "../core/mail.ts";
 import { guardRequest, readJsonBody, sendBodyError, sendJson } from "./http-guard.ts";
 import { resolveService } from "./polish-route.ts";
 
-export { MAIL_PATH, MAIL_CONFIG_PATH };
+export { MAIL_PATH, MAIL_CONFIG_PATH, MAIL_HEALTH_PATH };
 
 export interface MailRouteInstallResult {
   registered: boolean;
@@ -26,19 +26,44 @@ export function installMailRoute(ctx: any): MailRouteInstallResult {
   if (!server || typeof server.register !== "function") {
     return { registered: false, reason: "NO_WEB_SERVER" };
   }
+  const disposers: (() => void)[] = [];
   try {
-    const disposeMail = server.register({ kind: "exact", path: MAIL_PATH, handler: createMailHandler() });
-    const disposeConfig = server.register({ kind: "exact", path: MAIL_CONFIG_PATH, handler: createConfigHandler() });
+    for (const route of [
+      { path: MAIL_PATH, handler: createMailHandler() },
+      { path: MAIL_CONFIG_PATH, handler: createConfigHandler() },
+      { path: MAIL_HEALTH_PATH, handler: createHealthHandler() },
+    ]) {
+      const dispose = server.register({ kind: "exact", path: route.path, handler: route.handler });
+      if (typeof dispose === "function") disposers.push(dispose);
+    }
     return {
       registered: true,
       dispose: () => {
-        if (typeof disposeMail === "function") disposeMail();
-        if (typeof disposeConfig === "function") disposeConfig();
+        for (const dispose of disposers.splice(0)) {
+          try { dispose(); } catch { /* 释放失败不影响卸载 */ }
+        }
       },
     };
   } catch {
+    // 部分注册成功后失败：回滚已注册的，避免留半套路由且重试时撞重复路径
+    for (const dispose of disposers.splice(0)) {
+      try { dispose(); } catch { /* 同上 */ }
+    }
     return { registered: false, reason: "REGISTER_FAILED" };
   }
+}
+
+/** 健康检查：路由通不通、邮件组件（nodemailer）能不能加载，guard 与其它路由同口径 */
+export function createHealthHandler() {
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    const guard = guardRequest(req, "GET", MAIL_MAX_BODY);
+    if (guard) return sendJson(res, guard.status, { code: guard.code });
+    return sendJson(res, 200, { ok: true, mailAvailable: mailAvailable() });
+  };
+}
+
+export function mailAvailable(): boolean {
+  return loadNodemailer() !== null;
 }
 
 // ---------- 发件 ----------
@@ -166,11 +191,17 @@ async function writeConfig(config: MailConfig): Promise<boolean> {
 
 // ---------- 公共 ----------
 
+let nodemailerCache: any;
+let nodemailerTried = false;
+
 function loadNodemailer(): any {
+  if (nodemailerTried) return nodemailerCache;
+  nodemailerTried = true;
   try {
     const require = createRequire(import.meta.url);
-    return require("nodemailer");
+    nodemailerCache = require("nodemailer");
   } catch {
-    return null;
+    nodemailerCache = null;
   }
+  return nodemailerCache;
 }

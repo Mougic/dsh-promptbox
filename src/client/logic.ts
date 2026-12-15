@@ -385,6 +385,109 @@ export function markdownBlocks(text: string): MdBlock[] {
   return out;
 }
 
+// ---------- 变量手动填写 / Token 估算 / 变量值记忆（2.9） ----------
+/**
+ * 是否在选中卡片时弹出变量填写：
+ * manualVars=false 永不弹；true / undefined（自动判定）时正文有 {{变量}} 才弹。
+ */
+export function shouldPromptVars(card: { manualVars?: boolean; prompt: string }): boolean {
+  if (!card || card.manualVars === false) return false;
+  return extractVariables(card.prompt || "").length > 0;
+}
+
+/**
+ * Token 粗估（仅供界面参考，不是任何模型的精确计数）：
+ * 中日韩文字约 1 字 ≈ 1 token，其余字符（英文、数字、符号、空格）约 4 字符 ≈ 1 token。
+ */
+const CJK_RE = /[\u3000-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+export function estimateTokens(text: string): number {
+  const s = String(text || "");
+  if (!s) return 0;
+  let cjk = 0;
+  let other = 0;
+  for (const ch of s) {
+    if (CJK_RE.test(ch)) cjk += 1;
+    else other += 1;
+  }
+  return Math.max(1, Math.ceil(cjk + other / 4));
+}
+
+/** 变量值记忆的 localStorage 键：只存本机，不进导出文件 */
+export const VAR_MEMORY_KEY = "dsh.promptbox.varMemory.v1";
+/** 防膨胀上限：最多记多少张卡、每卡多少个变量、单个值多长、整包序列化多长 */
+const VAR_MEMORY_MAX_CARDS = 100;
+const VAR_MEMORY_MAX_VARS = 50;
+const VAR_MEMORY_MAX_VALUE = 2000;
+const VAR_MEMORY_MAX_BYTES = 64 * 1024;
+
+export interface VarMemoryStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+type VarMemoryData = Record<string, Record<string, string>>;
+
+/** 读整包记忆：损坏 / 非对象 / 值非字符串一律容错丢弃，绝不抛错 */
+function readVarMemory(storage: VarMemoryStorage): VarMemoryData {
+  try {
+    const raw = storage?.getItem(VAR_MEMORY_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: VarMemoryData = {};
+    for (const [cardId, values] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!values || typeof values !== "object" || Array.isArray(values)) continue;
+      const clean: Record<string, string> = {};
+      for (const [name, value] of Object.entries(values as Record<string, unknown>)) {
+        if (typeof value === "string" && value) clean[name] = value.slice(0, VAR_MEMORY_MAX_VALUE);
+      }
+      if (Object.keys(clean).length) out[cardId] = clean;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 取某张卡上次填的变量值；没有 / 数据损坏返回 {} */
+export function loadVarMemory(storage: VarMemoryStorage, cardId: string): Record<string, string> {
+  if (!storage || !cardId) return {};
+  return { ...(readVarMemory(storage)[cardId] || {}) };
+}
+
+/**
+ * 保存某张卡的变量值（覆盖该卡旧值；空值不记，整卡为空则删条目）。
+ * 超上限时按写入顺序淘汰最旧的卡；存储不可用 / 配额不足时静默放弃，不影响主流程。
+ */
+export function saveVarMemory(storage: VarMemoryStorage, cardId: string, values: Record<string, string>): void {
+  if (!storage || !cardId) return;
+  try {
+    const data = readVarMemory(storage);
+    delete data[cardId]; // 重新插入到末尾，标记为最近使用
+    const clean: Record<string, string> = {};
+    for (const [name, value] of Object.entries(values || {})) {
+      if (Object.keys(clean).length >= VAR_MEMORY_MAX_VARS) break;
+      const v = String(value ?? "");
+      if (name && v) clean[name] = v.slice(0, VAR_MEMORY_MAX_VALUE);
+    }
+    if (Object.keys(clean).length) data[cardId] = clean;
+    // 总量上限：先限卡数，再限序列化长度，都从最旧的卡开始淘汰（当前卡在末尾，最后才动）
+    let ids = Object.keys(data);
+    while (ids.length > VAR_MEMORY_MAX_CARDS) {
+      delete data[ids[0]];
+      ids = Object.keys(data);
+    }
+    let serialized = JSON.stringify(data);
+    while (serialized.length > VAR_MEMORY_MAX_BYTES && Object.keys(data).length > 1) {
+      delete data[Object.keys(data)[0]];
+      serialized = JSON.stringify(data);
+    }
+    storage.setItem(VAR_MEMORY_KEY, serialized);
+  } catch {
+    /* 记忆是锦上添花，写失败不打扰用户 */
+  }
+}
+
 /** 命中区间（大小写不敏感、包含匹配），用于搜索高亮 */
 export function matchRanges(text: string, query: string): Array<[number, number]> {
   const q = String(query || "").trim().toLowerCase();

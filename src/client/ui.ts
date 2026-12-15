@@ -66,6 +66,8 @@ const ICONS = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3zM12 13v7"/></svg>',
   pinFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7" fill="none"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.5a2.4 2.4 0 1 1 3.6 2.2c-.8.5-1.3 1-1.3 1.9"/><circle cx="12" cy="16.7" r="1" fill="currentColor" stroke="none"/></svg>',
+  // 插件标志：单色线性灯泡 + 光芒 + 灯座（与 icon.svg 同形）
+  bulb: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1v1.2M4.6 4.6l1.2 1.2M19.4 4.6l-1.2 1.2M3 12.5h1.6M19.4 12.5H21"/><path d="M15 15c.2-1 .7-1.7 1.5-2.5C17.5 11.6 18 10.3 18 9A6 6 0 0 0 6 9c0 1.3.5 2.6 1.5 3.5.8.8 1.3 1.5 1.5 2.5"/><path d="M9 19h6M10 22h4"/></svg>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -470,4 +472,103 @@ export function dialogHead(title: string, closeLabel: string, onClose: () => voi
     el("span", { class: "pbx-grow" }),
     closeBtn,
   ]);
+}
+
+// ---------- 变量说明「？」按钮：苹果风圆形钮 + 说明浮层（2.9） ----------
+export type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
+
+let closeVarHelp: (() => void) | null = null;
+
+/** 把 **加粗** 轻量标记渲染成 <strong>，其余走文本节点（文案是内置 i18n，不拼 HTML） */
+function boldText(text: string): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  for (const part of String(text).split(/(\*\*[^*]+\*\*)/g)) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      frag.append(el("strong", { text: part.slice(2, -2) }));
+    } else {
+      frag.append(document.createTextNode(part));
+    }
+  }
+  return frag;
+}
+
+/**
+ * 「？」圆形按钮：点开变量格式说明浮层，复用 placePopover 定位（不越界），
+ * Esc / 点浮层外 / 再点按钮关闭；同时只开一个。
+ */
+export function variableHelpButton(t: TranslateFn): HTMLElement {
+  const btn = el("button", {
+    class: "pbx-var-help-btn",
+    attrs: {
+      type: "button",
+      "aria-label": t("var.helpTitle"),
+      title: t("var.helpTitle"),
+      "aria-haspopup": "dialog",
+      "aria-expanded": "false",
+    },
+    text: "?",
+  }) as HTMLButtonElement;
+
+  let pop: HTMLElement | null = null;
+  let unwatch: (() => void) | null = null;
+
+  const close = () => {
+    if (!pop) return;
+    unwatch?.();
+    unwatch = null;
+    document.removeEventListener("mousedown", onDocClick, true);
+    document.removeEventListener("keydown", onKey, true);
+    pop.remove();
+    pop = null;
+    btn.setAttribute("aria-expanded", "false");
+    if (closeVarHelp === close) closeVarHelp = null;
+  };
+  const onDocClick = (ev: MouseEvent) => {
+    if (pop && !pop.contains(ev.target as Node) && !btn.contains(ev.target as Node)) close();
+  };
+  const onKey = (ev: KeyboardEvent) => {
+    if (ev.key !== "Escape") return;
+    // 先关说明浮层，不让 Esc 冒泡到编辑弹窗触发脏检查
+    ev.preventDefault();
+    ev.stopPropagation();
+    close();
+    btn.focus();
+  };
+
+  btn.addEventListener("click", () => {
+    if (pop) { close(); return; }
+    closeVarHelp?.();
+    const example = el("div", { class: "pbx-var-help-example" });
+    t("var.helpExample").split("\n").forEach((line, i) => {
+      if (i > 0) example.append(document.createElement("br"));
+      example.append(boldText(line));
+    });
+    pop = el("div", {
+      class: "pbx-var-help-pop",
+      attrs: { [ROOT_MARK]: "", role: "dialog", "aria-label": t("var.helpTitle") },
+    }, [
+      el("div", { class: "pbx-var-help-title", text: t("var.helpTitle") }),
+      el("p", { class: "pbx-var-help-body" }, [boldText(t("var.helpBody"))]),
+      example,
+    ]);
+    document.body.append(pop);
+    btn.setAttribute("aria-expanded", "true");
+    closeVarHelp = close;
+    const panelEl = btn.closest<HTMLElement>(".pbx-panel, .pbx-dialog");
+    const reposition = () => {
+      if (!pop?.isConnected) return;
+      placePopover(pop, btn.getBoundingClientRect(), {
+        gap: 6,
+        bounds: panelEl?.isConnected ? panelEl.getBoundingClientRect() : undefined,
+      });
+    };
+    reposition();
+    unwatch = watchPopover(pop, reposition);
+    setTimeout(() => {
+      document.addEventListener("mousedown", onDocClick, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+  });
+  return btn;
 }

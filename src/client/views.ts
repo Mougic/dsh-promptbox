@@ -4,11 +4,11 @@ import type { Card, Category, State, UIPrefs } from "../core/types.ts";
 import type { Store } from "../core/store.ts";
 import type { Translate, Locale } from "./i18n.ts";
 import {
-  categoryCount, formatTime, isDirty, markdownBlocks, matchRanges, placeHoverPreview, remainingDays,
+  categoryCount, estimateTokens, extractVariables, formatTime, isDirty, markdownBlocks, matchRanges, placeHoverPreview, remainingDays,
   cleanTagLabel, railCategories, recentlyDeleted, tagTaxonomy, visibleCards, windowLimit, type SortMode,
 } from "./logic.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
-import { appleSelect, confirmDialog, dialogHead, el, icon, iconButton, openMenu, openOverlay, placePopover, promptDialog, toast, watchPopover, type ToastOptions } from "./ui.ts";
+import { appleSelect, confirmDialog, dialogHead, el, icon, iconButton, openMenu, openOverlay, placePopover, promptDialog, toast, variableHelpButton, watchPopover, type ToastOptions } from "./ui.ts";
 import type { Snapshot } from "../core/backups.ts";
 
 export const DELETED_VIEW = "cat_deleted";
@@ -182,11 +182,35 @@ export class Panel {
     }
   }
 
+  /** 【变量】→{{变量}} 迁移：先计数预览确认，0 则提示无可迁移；确认后执行并刷新列表 */
+  private async migrateBracketVars(): Promise<void> {
+    const t = this.host.t;
+    const store = this.host.store as Store & {
+      countBracketVarCards(): { cards: number; occurrences: number };
+      migrateBracketVars(): number;
+    };
+    const { cards, occurrences } = store.countBracketVarCards();
+    if (!cards || !occurrences) {
+      this.host.toast(t("migrate.bracketVarsNone"));
+      return;
+    }
+    const yes = await confirmDialog(
+      t("migrate.bracketVars"),
+      t("migrate.bracketVarsConfirm", { cards, occurrences }),
+      t("migrate.bracketVars"),
+      t("edit.cancel"),
+    );
+    if (!yes) return;
+    const count = store.migrateBracketVars();
+    this.host.toast(t("migrate.bracketVarsDone", { count }));
+    this.render();
+  }
+
   // ---------- 结构 ----------
   private build(): HTMLElement {
     const t = this.host.t;
     const header = el("div", { class: "pbx-panel-header" }, [
-      el("span", { class: "pbx-title-icon", attrs: { "aria-hidden": "true" } }, [icon("sparkle")]),
+      el("span", { class: "pbx-title-icon", attrs: { "aria-hidden": "true" } }, [icon("bulb")]),
       this.titleEl,
       el("span", { class: "pbx-version", text: `v${PLUGIN_VERSION_STRING}` }),
       this.updateEl,
@@ -219,8 +243,16 @@ export class Panel {
       }, [icon("download"), el("span", { class: "pbx-btn-label", text: t("header.export") })]),
       el("button", {
         class: "pbx-btn pbx-btn-ghost",
-        attrs: { type: "button", title: t("header.backup"), "aria-label": t("header.backup") },
-        on: { click: () => this.host.onBackupView() },
+        attrs: { type: "button", "aria-haspopup": "menu", title: t("header.backup"), "aria-label": t("header.backup") },
+        on: {
+          click: (ev: MouseEvent) => {
+            const anchor = ev.currentTarget as HTMLElement;
+            openMenu(anchor, [
+              { label: t("header.backup"), onSelect: () => this.host.onBackupView() },
+              { label: t("migrate.bracketVars"), onSelect: () => { void this.migrateBracketVars(); } },
+            ]);
+          },
+        },
       }, [icon("clock"), el("span", { class: "pbx-btn-label", text: t("header.backup") })]),
       iconButton("help", t("header.help"), () => openHelpDialog(t, this.latestTag)),
       iconButton("close", t("header.close"), () => this.host.onClose()),
@@ -1508,6 +1540,28 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
   const tagInput = el("input", { class: "pbx-input", attrs: { type: "text", value: (options.card?.tags || []).join(", ") } });
   const promptArea = el("textarea", { class: "pbx-textarea", attrs: { rows: "8" } });
   promptArea.value = options.card?.prompt ?? options.presetText ?? "";
+  // 变量手动填写：默认显示自动判定（已设 manualVars 用设定值，否则看正文有无 {{变量}}）
+  const manualVarsInitial =
+    (options.card as (Card & { manualVars?: boolean }) | null)?.manualVars ??
+    extractVariables(promptArea.value).length > 0;
+  const manualVarsSelect = appleSelect({
+    label: t("edit.manualVars"),
+    options: [
+      { value: "yes", label: t("edit.manualVarsYes") },
+      { value: "no", label: t("edit.manualVarsNo") },
+    ],
+    value: manualVarsInitial ? "yes" : "no",
+  });
+  // 正文区字数 / Token 估算（实时，文案标明估算口径）
+  const tokenEstimate = el("div", { class: "pbx-token-estimate", attrs: { "aria-live": "polite" } });
+  const updateTokenEstimate = () => {
+    tokenEstimate.textContent = t("edit.tokenEstimate", {
+      chars: [...promptArea.value].length,
+      tokens: estimateTokens(promptArea.value),
+    });
+  };
+  promptArea.addEventListener("input", updateTokenEstimate);
+  updateTokenEstimate();
   const errorLine = el("div", { class: "pbx-error" });
   const polishLabel = el("span", { text: t("polish.button") });
   const polishBtn = el("button", { class: "pbx-btn", attrs: { type: "button", title: t("polish.button.title") } }, [icon("sparkle"), polishLabel]);
@@ -1519,6 +1573,7 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
       const result = await host.polish(promptArea.value);
       if (result) {
         promptArea.value = result.text;
+        updateTokenEstimate();
         host.toast(result.via === "local" ? t("toast.polishLocal") : t("toast.polishDone"));
       } else {
         host.toast(t("toast.polishFail"));
@@ -1616,12 +1671,14 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     categoryId: categorySelect.value,
     tags: tagInput.value,
     prompt: promptArea.value,
+    manualVars: manualVarsSelect.value,
   };
   const current = () => ({
     title: titleInput.value,
     categoryId: categorySelect.value,
     tags: tagInput.value,
     prompt: promptArea.value,
+    manualVars: manualVarsSelect.value,
   });
 
   const doSave = (): boolean => {
@@ -1633,13 +1690,14 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     }
     const tags = tagInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
     const categoryId = categorySelect.value;
+    const manualVars = manualVarsSelect.value === "yes";
     try {
       if (options.card) {
-        const updated = host.store.updateCard(options.card.id, { title, prompt: promptArea.value, tags, categoryId });
+        const updated = host.store.updateCard(options.card.id, { title, prompt: promptArea.value, tags, categoryId, manualVars });
         if (!updated) { errorLine.textContent = t("edit.title.required"); return false; }
         host.onSaved(updated);
       } else {
-        host.onSaved(host.store.addCard({ title, prompt: promptArea.value, tags, categoryId }));
+        host.onSaved(host.store.addCard({ title, prompt: promptArea.value, tags, categoryId, manualVars }));
       }
       return true;
     } catch (error) {
@@ -1709,9 +1767,19 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
       el("div", { class: "pbx-field", attrs: { style: "flex:1" } }, [el("label", { class: "pbx-label", text: t("edit.field.tags") }), tagInput]),
     ]),
     el("div", { class: "pbx-field" }, [colorRows, colorPanel]),
+    el("div", { class: "pbx-row" }, [
+      el("div", { class: "pbx-field", attrs: { style: "flex:0 1 240px" } }, [
+        el("div", { class: "pbx-label-row" }, [
+          el("label", { class: "pbx-label", text: t("edit.manualVars") }),
+          variableHelpButton(t),
+        ]),
+        manualVarsSelect.root,
+      ]),
+    ]),
     el("div", { class: "pbx-field" }, [
       el("div", { class: "pbx-row" }, [el("label", { class: "pbx-label", text: t("edit.field.prompt") }), el("span", { class: "pbx-grow" }), polishBtn]),
       promptArea,
+      tokenEstimate,
     ]),
     errorLine,
   ]);

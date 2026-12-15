@@ -79,67 +79,281 @@ export function composeInsertText(existing: string, text: string, mode: "replace
   return existing.endsWith("\n") || existing.endsWith("\r") ? existing + text : existing + "\n" + text;
 }
 
-/** 把 contenteditable 的选区移到内容末尾（append 前置）；API 不可用返回 false 让上层降级 */
-function moveSelectionToEnd(el: any): boolean {
+/**
+ * 计算「替换」后的全文（纯函数，供测试）。
+ * 只有合法的手动选区（0 <= selStart < selEnd <= existing.length）才只替换选区部分，
+ * 选区前后的原文保留；光标（selStart === selEnd）、无选区（负数）或越界一律全量替换。
+ */
+export function computeReplaceResult(existing: string, text: string, selStart: number, selEnd: number): string {
+  if (
+    Number.isInteger(selStart) && Number.isInteger(selEnd) &&
+    selStart >= 0 && selEnd > selStart && selEnd <= existing.length
+  ) {
+    return existing.slice(0, selStart) + text + existing.slice(selEnd);
+  }
+  return text;
+}
+
+/** 打开面板/弹窗前对主输入框选区的快照：面板抢焦点后选区会丢，插入时靠它还原。 */
+export interface ComposerSelection {
+  /** 快照对应的输入框元素；插入时元素已换则快照作废 */
+  el: HTMLElement;
+  kind: "textarea" | "editable";
+  /** true = 用户手动选中了一段（非光标）；false = 无手动选区，替换按全量 */
+  manual: boolean;
+  /** 文本偏移（manual 时有效，否则 -1） */
+  start: number;
+  end: number;
+  /** 快照时全文长度；插入时长度变了说明偏移已不可信，退回全量 */
+  textLength: number;
+  /** contenteditable 的 Range 克隆（能还原就优先用它，偏移只是兜底/校验） */
+  range: Range | null;
+}
+
+/**
+ * 快照主输入框当前选区。必须在面板/弹窗抢焦点之前调用。
+ * textarea 记 selectionStart/End；contenteditable 记 Range 克隆 + 文本偏移；
+ * 选区不在输入框内、只是光标、或 API 不可用时 manual=false（全量替换）。
+ */
+export function snapshotComposerSelection(composer: Composer): ComposerSelection {
+  const el = composer.el as any;
+  const base: ComposerSelection = {
+    el: composer.el, kind: composer.kind, manual: false,
+    start: -1, end: -1, textLength: composerText(composer).length, range: null,
+  };
+  try {
+    if (composer.kind === "textarea") {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (typeof start === "number" && typeof end === "number" && end > start) {
+        return { ...base, manual: true, start, end };
+      }
+      return base;
+    }
+    const doc: Document | null = el.ownerDocument;
+    const sel: Selection | null = doc?.getSelection?.() ?? doc?.defaultView?.getSelection?.() ?? null;
+    if (!doc || !sel || !sel.rangeCount || sel.isCollapsed) return base;
+    const range = sel.getRangeAt(0);
+    const anchor = range.commonAncestorContainer;
+    if (anchor !== el && !el.contains?.(anchor)) return base;
+    const start = textOffsetWithin(el, range.startContainer, range.startOffset);
+    const end = textOffsetWithin(el, range.endContainer, range.endOffset);
+    if (start < 0 || end <= start) return base;
+    return {
+      ...base, manual: true, start, end,
+      range: typeof range.cloneRange === "function" ? range.cloneRange() : null,
+    };
+  } catch {
+    return base;
+  }
+}
+
+/** 节点位置 → 输入框全文中的文本偏移；算不出返回 -1 */
+function textOffsetWithin(el: any, node: Node, offset: number): number {
+  try {
+    const doc: Document | null = el.ownerDocument;
+    if (!doc || typeof doc.createRange !== "function") return -1;
+    const pre = doc.createRange();
+    pre.selectNodeContents(el);
+    pre.setEnd(node, offset);
+    return pre.toString().length;
+  } catch {
+    return -1;
+  }
+}
+
+/** 快照在插入时是否仍可信：同一元素、手动选区、全文长度未变 */
+function usableSelection(
+  composer: Composer,
+  snapshot: ComposerSelection | null | undefined,
+  existingLength: number,
+): ComposerSelection | null {
+  if (!snapshot || !snapshot.manual) return null;
+  if (snapshot.el !== composer.el || snapshot.kind !== composer.kind) return null;
+  if (snapshot.textLength !== existingLength) return null;
+  if (snapshot.start < 0 || snapshot.end <= snapshot.start || snapshot.end > existingLength) return null;
+  return snapshot;
+}
+
+/** 校验用宽松比较：contenteditable 的 innerText 会吞尾换行、把 nbsp 显示成空格 */
+function sameComposerText(a: string, b: string): boolean {
+  const norm = (s: string) => s.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").replace(/\n+$/, "");
+  return norm(a) === norm(b);
+}
+
+function selectionOf(el: any): { doc: Document; sel: Selection } | null {
   const doc: Document | null = el.ownerDocument;
   const sel: Selection | null = doc?.getSelection?.() ?? doc?.defaultView?.getSelection?.() ?? null;
-  if (!doc || !sel || typeof doc.createRange !== "function") return false;
-  const range = doc.createRange();
+  return doc && sel ? { doc, sel } : null;
+}
+
+/** 把 contenteditable 的选区移到内容末尾（append 前置）；API 不可用返回 false 让上层降级 */
+function moveSelectionToEnd(el: any): boolean {
+  const found = selectionOf(el);
+  if (!found || typeof found.doc.createRange !== "function") return false;
+  const range = found.doc.createRange();
   range.selectNodeContents(el);
   range.collapse(false);
-  sel.removeAllRanges();
-  sel.addRange(range);
+  found.sel.removeAllRanges();
+  found.sel.addRange(range);
   return true;
+}
+
+/** 按文本偏移在 contenteditable 里重建选区（Range 克隆失效时的兜底） */
+function selectByOffsets(el: any, start: number, end: number): boolean {
+  const found = selectionOf(el);
+  if (!found || typeof found.doc.createRange !== "function") return false;
+  // 收集全部文本节点，按偏移定位起止点
+  const nodes: any[] = [];
+  const walk = (node: any) => {
+    if (node.nodeType === 3) nodes.push(node);
+    for (const child of Array.from(node.childNodes || [])) walk(child);
+  };
+  walk(el);
+  const locate = (offset: number): [any, number] | null => {
+    let rest = offset;
+    for (const node of nodes) {
+      const len = (node.textContent || "").length;
+      if (rest <= len) return [node, rest];
+      rest -= len;
+    }
+    return nodes.length ? [nodes[nodes.length - 1], (nodes[nodes.length - 1].textContent || "").length] : null;
+  };
+  const from = locate(start);
+  const to = locate(end);
+  if (!from || !to) return false;
+  const range = found.doc.createRange();
+  range.setStart(from[0], from[1]);
+  range.setEnd(to[0], to[1]);
+  found.sel.removeAllRanges();
+  found.sel.addRange(range);
+  return true;
+}
+
+/** 还原快照选区（手动选区）或全选（全量替换）；成功返回 true */
+function restoreSelection(el: any, snapshot: ComposerSelection | null): boolean {
+  const found = selectionOf(el);
+  if (snapshot?.range && found) {
+    try {
+      const range = snapshot.range.cloneRange();
+      const anchor = range.commonAncestorContainer;
+      if (anchor === el || el.contains?.(anchor)) {
+        found.sel.removeAllRanges();
+        found.sel.addRange(range);
+        return true;
+      }
+    } catch {
+      /* Range 已失效，走偏移兜底 */
+    }
+  }
+  if (snapshot && selectByOffsets(el, snapshot.start, snapshot.end)) return true;
+  if (snapshot) return false; // 有手动选区却还原不了：宁可降级赋值，也不误伤全文
+  // 全量：优先 selectNodeContents（不依赖 execCommand 的焦点语义），失败再试 selectAll
+  if (found && typeof found.doc.createRange === "function") {
+    try {
+      const range = found.doc.createRange();
+      range.selectNodeContents(el);
+      found.sel.removeAllRanges();
+      found.sel.addRange(range);
+      return true;
+    } catch {
+      /* 继续试 selectAll */
+    }
+  }
+  const doc: Document | null = el.ownerDocument;
+  return Boolean(doc && typeof doc.execCommand === "function" && doc.execCommand("selectAll", false));
+}
+
+/** innerText 与 textContent 任一与预期一致即算写入生效（块级元素会让两者差换行） */
+function editableMatches(composer: Composer, expected: string): boolean {
+  const el = composer.el as any;
+  return sameComposerText(composerText(composer), expected) ||
+    sameComposerText(el.textContent || "", expected);
+}
+
+function dispatchInsertEvents(el: any, expected: string): void {
+  // beforeinput 让框架型编辑器（ProseMirror/React）有机会按插入处理；不可用时退回普通 Event
+  try {
+    const Ctor = (globalThis as any).InputEvent;
+    el.dispatchEvent(
+      typeof Ctor === "function"
+        ? new Ctor("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: expected })
+        : new Event("beforeinput", { bubbles: true, cancelable: true }),
+    );
+  } catch {
+    /* 派发失败不阻断赋值 */
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+export interface InsertResult {
+  via: string;
+  ok: boolean;
+  /** true = 原生撤销栈路径未生效，已降级为直接赋值（上层须如实提示） */
+  degraded: boolean;
 }
 
 /**
  * 写入输入框。
- * replace 不依赖当前选区：textarea 全量 setRangeText；contenteditable selectAll 后 insertText。
- * append 必须追加到真末尾（不看当前光标位置）：textarea 在 value.length 处插入，
- * contenteditable 先把选区移到末尾再 insertText；分隔换行由 composeInsertText 决定。
- * setRangeText / execCommand("insertText") 都进入原生撤销栈，Ctrl+Z 可还原（规格 1.2）；
- * 两者不可用或失败时才退回直接赋值（会丢撤销栈，但不至于什么都不发生），并派发 input 事件。
+ * replace：有可信的手动选区快照时只替换选区部分，无手动选区（光标/未选）全量替换；
+ * append：追加到真末尾 + 换行分隔，不看光标位置。
+ * 优先走原生撤销栈路径（textarea setRangeText / contenteditable 还原选区后 execCommand
+ * insertText，Ctrl+Z 可还原）；写入后校验全文是否等于预期，未生效（面板抢焦点后
+ * execCommand 静默失效是 v2.8 真机故障）自动降级为直接赋值 + beforeinput/input 事件，
+ * 并以 degraded=true 如实上报，绝不假装成功。
  */
-export function insertIntoComposer(composer: Composer, text: string, mode: "replace" | "append"): { via: string; ok: boolean } {
+export function insertIntoComposer(
+  composer: Composer,
+  text: string,
+  mode: "replace" | "append",
+  snapshot?: ComposerSelection | null,
+): InsertResult {
   const el = composer.el as any;
   try {
+    const existing = composerText(composer);
+    const sel = mode === "replace" ? usableSelection(composer, snapshot, existing.length) : null;
+    const expected = mode === "append"
+      ? composeInsertText(existing, text, "append")
+      : computeReplaceResult(existing, text, sel ? sel.start : -1, sel ? sel.end : -1);
     el.focus?.();
+
     if (composer.kind === "textarea") {
-      const existing: string = el.value || "";
       if (typeof el.setRangeText === "function") {
-        if (mode === "replace") {
-          el.setRangeText(text, 0, existing.length, "end");
-        } else {
+        if (mode === "append") {
           // 追加块 = 全文结果去掉原文前缀（即分隔符 + text），插入点钉死在真末尾
-          const chunk = composeInsertText(existing, text, "append").slice(existing.length);
-          el.setRangeText(chunk, existing.length, existing.length, "end");
+          el.setRangeText(expected.slice(existing.length), existing.length, existing.length, "end");
+        } else if (sel) {
+          el.setRangeText(text, sel.start, sel.end, "end");
+        } else {
+          el.setRangeText(text, 0, existing.length, "end");
         }
         el.dispatchEvent(new Event("input", { bubbles: true }));
-        return { via: "setRangeText", ok: true };
+        if (sameComposerText(el.value || "", expected)) {
+          return { via: "setRangeText", ok: true, degraded: false };
+        }
+        // setRangeText 未生效（受控组件拦截等）：降级赋值
       }
-      el.value = composeInsertText(existing, text, mode);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      return { via: "assign", ok: true };
+      el.value = expected;
+      dispatchInsertEvents(el, expected);
+      return { via: "assign", ok: sameComposerText(el.value || "", expected), degraded: true };
     }
+
     const doc: Document | null = el.ownerDocument;
     if (doc && typeof doc.execCommand === "function") {
-      if (mode === "replace") {
-        if (doc.execCommand("selectAll", false) && doc.execCommand("insertText", false, text)) {
-          return { via: "execCommand", ok: true };
+      const chunk = mode === "append" ? expected.slice(existing.length) : text;
+      const positioned = mode === "append" ? moveSelectionToEnd(el) : restoreSelection(el, sel);
+      if (positioned && doc.execCommand("insertText", false, chunk)) {
+        if (editableMatches(composer, expected)) {
+          return { via: "execCommand", ok: true, degraded: false };
         }
-      } else if (moveSelectionToEnd(el)) {
-        const existing = composerText(composer);
-        const chunk = composeInsertText(existing, text, "append").slice(existing.length);
-        if (doc.execCommand("insertText", false, chunk)) {
-          return { via: "execCommand", ok: true };
-        }
+        // execCommand 返回 true 却没改文本（焦点不在编辑器）：落到降级赋值
       }
     }
-    el.textContent = composeInsertText(el.textContent || "", text, mode);
-    el.dispatchEvent(new Event("input", { bubbles: true }));
-    return { via: "assign", ok: true };
+    el.textContent = expected;
+    dispatchInsertEvents(el, expected);
+    return { via: "assign", ok: editableMatches(composer, expected), degraded: true };
   } catch {
-    return { via: "none", ok: false };
+    return { via: "none", ok: false, degraded: false };
   }
 }
 

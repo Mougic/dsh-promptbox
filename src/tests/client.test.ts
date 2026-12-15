@@ -45,7 +45,7 @@ test("insertIntoComposer：contenteditable 走 execCommand，失败退回赋值"
     textContent: "原文",
     focus() {},
     dispatchEvent() {},
-    ownerDocument: { execCommand(cmd: string, _ui: boolean, val?: string) { execCalls.push([cmd, val]); return true; } },
+    ownerDocument: { execCommand(cmd: string, _ui: boolean, val?: string) { execCalls.push([cmd, val]); if (cmd === "insertText") el.textContent = val; return true; } },
   };
   const r = insertIntoComposer({ el, kind: "editable" } as Composer, "新", "replace");
   assert.equal(r.via, "execCommand");

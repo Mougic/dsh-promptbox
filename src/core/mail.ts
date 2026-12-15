@@ -3,6 +3,49 @@
 
 export const MAIL_PATH = "/promptbox/mail";
 export const MAIL_CONFIG_PATH = "/promptbox/mail-config";
+/** 健康检查：GET 返回 { ok: true, mailAvailable }，供客户端探活区分路由故障类别 */
+export const MAIL_HEALTH_PATH = "/promptbox/mail/health";
+
+/**
+ * 本地路由的候选路径（纯函数）：绝对路径优先；宿主部署在子路径下
+ * （如页面在 /dsh/...）时，再拼一个带首段前缀的候选重试。
+ * 页面本身就在根路径或已在 /promptbox 下时只返回绝对路径。
+ */
+export function routeCandidates(path: string, pathname: string): string[] {
+  const first = (pathname || "").split("/").filter(Boolean)[0];
+  if (!first || path.startsWith(`/${first}/`)) return [path];
+  return [path, `/${first}${path}`];
+}
+
+/** 探活故障分类：界面据此区分提示，诊断 JSON 里写 category */
+export type RouteProbeCategory =
+  | "ok"               // 路由通且邮件组件可用
+  | "unreachable"      // fetch 抛错且候选路径全失败：路径不可达
+  | "not-registered"   // HTTP 404：路由未注册（宿主半体未加载/注册失败，需重启宿主）
+  | "guard-blocked"    // HTTP 403：guard 拦截（非 loopback / Origin 不合规）
+  | "mail-unavailable" // 路由通但 nodemailer 不可加载：邮件组件未装
+  | "http-error";      // 其他 HTTP 状态
+
+export function classifyRouteProbe(input: {
+  threw: boolean;
+  status?: number;
+  mailAvailable?: boolean;
+}): RouteProbeCategory {
+  if (input.threw) return "unreachable";
+  if (input.status === 404) return "not-registered";
+  if (input.status === 403) return "guard-blocked";
+  if (input.status !== undefined && input.status >= 200 && input.status < 300) {
+    return input.mailAvailable === false ? "mail-unavailable" : "ok";
+  }
+  return "http-error";
+}
+
+/** 诊断用邮箱打码：保留首字符与域名，不泄漏完整地址 */
+export function maskEmail(email: string): string {
+  const at = (email || "").indexOf("@");
+  if (at <= 0) return email ? "***" : "";
+  return `${email[0]}***${email.slice(at)}`;
+}
 /** md + json 两份备份的 base64，留出足够余量 */
 export const MAIL_MAX_BODY = 8 * 1024 * 1024;
 

@@ -158,6 +158,32 @@ function importTab() {
   return { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import", order: 999900 };
 }
 
+// ---------- 【变量】→{{变量}} 一键迁移（v2.9） ----------
+// 只转成对的【x】：x 非空（去空白后）、不含【】、换行与花括号。
+// 排除花括号是为了幂等：【a【b】c】只转内层【b】，外层含 {{ }} 不再二次转换；
+// 也避免生成 {{变量}} 提取规则（[^{}]*）无法识别的占位符。
+const BRACKET_VAR_RE = /【([^【】{}\n\r]+)】/g;
+
+/** 文本中可迁移的【x】处数（与 convertBracketVars 同一口径） */
+export function countBracketVars(text: unknown): number {
+  let n = 0;
+  for (const m of String(text ?? "").matchAll(BRACKET_VAR_RE)) {
+    if (m[1].trim()) n++;
+  }
+  return n;
+}
+
+/** 把文本中成对的【x】转成 {{x}}；不成对/含换行/空白名原样保留。返回新文本与转换处数。 */
+export function convertBracketVars(text: unknown): { text: string; count: number } {
+  let count = 0;
+  const out = String(text ?? "").replace(BRACKET_VAR_RE, (whole, name: string) => {
+    if (!name.trim()) return whole;
+    count++;
+    return "{{" + name + "}}";
+  });
+  return { text: out, count };
+}
+
 // ---------- 标签索引（规格 3.2②） ----------
 export function buildTagIndex(cards) {
   const idx = new Map();
@@ -318,6 +344,41 @@ export class Store {
     return n;
   }
 
+  // ---------- 【变量】→{{变量}} 一键迁移（v2.9） ----------
+  // 只统计未删除卡片的 prompt / promptEn；occurrences 为可转换处数总和。
+  countBracketVarCards(): { cards: number; occurrences: number } {
+    let cards = 0;
+    let occurrences = 0;
+    for (const c of this.state.cards) {
+      if (c.deletedAt) continue;
+      const n = countBracketVars(c.prompt) + countBracketVars(c.promptEn);
+      if (n > 0) { cards++; occurrences += n; }
+    }
+    return { cards, occurrences };
+  }
+
+  // 执行迁移，返回改动卡数；无改动时不写盘（revision 不空转）。
+  // 预置卡被迁移后标 userModified=true：否则下次预置内容变化时 mergePresets
+  // 会按「未修改」同步覆盖迁移结果；标过后改为 presetHasUpdate 提示、不覆盖。
+  // manualVars 不动：undefined 的卡迁移后按正文 {{变量}} 自动判定弹窗。
+  migrateBracketVars(): number {
+    const now = Date.now();
+    let changed = 0;
+    for (const c of this.state.cards) {
+      if (c.deletedAt) continue;
+      const zh = convertBracketVars(c.prompt);
+      const en = convertBracketVars(c.promptEn);
+      if (!zh.count && !en.count) continue;
+      c.prompt = zh.text;
+      if (typeof c.promptEn === "string") c.promptEn = en.text;
+      c.updatedAt = now;
+      if (c.presetId) c.userModified = true;
+      changed++;
+    }
+    if (changed) this.save();
+    return changed;
+  }
+
   // 卡片
   addCard(data: any): Card {
     // 标题必填（规格 3.3：空不允许保存），与 updateCard 口径一致
@@ -334,6 +395,7 @@ export class Store {
       createdAt: now, updatedAt: now, usageCount: 0,
       presetId: data.presetId, presetVersion: data.presetVersion,
       userModified: data.userModified, sourceCardId: data.sourceCardId,
+      manualVars: typeof data.manualVars === "boolean" ? data.manualVars : undefined,
     };
     // 新建卡默认把所属分类名加入 tags（3.2⑤）
     const cat = this.state.categories.find((c) => c.id === card.categoryId);
@@ -352,6 +414,8 @@ export class Store {
     if (patch.promptEn != null) c.promptEn = patch.promptEn;
     if (patch.tags != null) c.tags = dedupe(patch.tags);
     if (patch.categoryId != null) c.categoryId = patch.categoryId;
+    if (patch.manualVars === null) delete c.manualVars; // 清除显式设置，回到自动判定
+    else if (typeof patch.manualVars === "boolean") c.manualVars = patch.manualVars;
     c.updatedAt = Date.now();
     c.userModified = true; // 编辑预置卡后不再跟随升级（3.8）
     this.save();
@@ -440,7 +504,7 @@ export class Store {
     if (existing) return existing;
     const copy = this.addCard({
       title: src.title, prompt: src.prompt, titleEn: src.titleEn, promptEn: src.promptEn,
-      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges], sourceCardId: id,
+      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges], sourceCardId: id, manualVars: src.manualVars,
     });
     return copy;
   }
@@ -600,6 +664,7 @@ export class Store {
         order: nextOrder(this.state.cards, categoryId),
         createdAt: inc.createdAt || Date.now(), updatedAt: Date.now(), usageCount: 0,
         presetId: inc.presetId, sourceCardId: inc.sourceCardId,
+        manualVars: typeof inc.manualVars === "boolean" ? inc.manualVars : undefined,
       };
       this.state.cards.push(card);
       added.push(card);

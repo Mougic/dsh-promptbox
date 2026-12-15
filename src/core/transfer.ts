@@ -66,6 +66,7 @@ export function exportMarkdown(state, now = Date.now()) {
     lines.push("## 分类：" + cat.name);
     for (const c of cards) {
       const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
+      if (typeof c.manualVars === "boolean") md.manualVars = c.manualVars;
       // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
       // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
       // 让正文仍保持可读。常规正文不重复写，避免备份体积翻倍。
@@ -136,6 +137,7 @@ export function parseMarkdown(text) {
         cur.order = meta.order;
         cur.createdAt = meta.createdAt;
         cur.updatedAt = meta.updatedAt;
+        if (typeof meta.manualVars === "boolean") cur.manualVars = meta.manualVars;
         // 导出时遇到无法用纯文本表达的正文（空行/行首 #/**），会在元数据里带全量正文
         if (typeof meta.prompt === "string") { cur.prompt = meta.prompt; cur.promptFromMeta = true; }
       }
@@ -168,14 +170,23 @@ export function parseMarkdown(text) {
 }
 
 // ---------- JSON 导出/导入 ----------
+// 导出副本：manualVars 只保留 boolean，其余删掉（不改内存中的原卡）
+function cleanManualVars(c: any) {
+  if (!c || typeof c.manualVars === "boolean" || !("manualVars" in c)) return c;
+  const copy = { ...c };
+  delete copy.manualVars;
+  return copy;
+}
+
 export function exportJson(state, deletedCards, now = Date.now()) {
   const tagColors = sanitizeTagColors(state.ui && state.ui.tagColors);
   const data: any = {
     version: 1,
     exportedAt: new Date(now).toISOString(),
     categories: state.categories,
-    cards: state.cards.filter((c) => !c.deletedAt),
-    deletedCards: state.cards.filter((c) => c.deletedAt),
+    // manualVars 非法值不外泄到备份文件（boolean 原样保留，缺失=自动）
+    cards: state.cards.filter((c) => !c.deletedAt).map(cleanManualVars),
+    deletedCards: state.cards.filter((c) => c.deletedAt).map(cleanManualVars),
   };
   if (Object.keys(tagColors).length) data.ui = { tagColors };
   return JSON.stringify(data, null, 2);
@@ -186,5 +197,12 @@ export function parseJson(text) {
   try { p = JSON.parse(text); } catch { return { ok: false, error: "FILE_FORMAT" }; }
   p = sanitizeJson(p);
   if (!p || !Array.isArray(p.cards)) return { ok: false, error: "FILE_FORMAT" };// 结构校验失败不覆盖
+  // manualVars 只接受 boolean（true/false/缺失=自动），非法值净化掉，不让外部文件写坏三态
+  for (const list of [p.cards, p.deletedCards]) {
+    if (!Array.isArray(list)) continue;
+    for (const c of list) {
+      if (c && typeof c === "object" && "manualVars" in c && typeof c.manualVars !== "boolean") delete c.manualVars;
+    }
+  }
   return { ok: true, data: p };
 }

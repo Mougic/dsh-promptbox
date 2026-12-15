@@ -7,23 +7,25 @@ export const POLISH_MAX_INPUT = 8000;
 /** host 半体注册、浏览器半体请求的润色路由（两半共用同一个常量，避免路径漂移） */
 export const POLISH_PATH = "/promptbox/api/polish";
 
-/** 标准提示词模板的固定骨架（与产品定义一致，客户端与 host 共用同一份顺序） */
+/** 标准提示词模板的固定骨架（与产品定义一致，客户端与 host 共用同一份顺序）。
+ * v2.9 起骨架字段统一用 {{变量}} 占位，与卡片变量填充同一套语法；
+ * 子项（字数/语气风格/禁止事项）是「约束要求」的分项，不单独占位。 */
 export const PROMPT_TEMPLATE_LINES = [
-  "【角色】：",
-  "【背景/上下文】：",
-  "【任务目标】：",
-  "【输入内容】：",
-  "【约束要求】：",
+  "{{角色}}：",
+  "{{背景/上下文}}：",
+  "{{任务目标}}：",
+  "{{输入内容}}：",
+  "{{约束要求}}：",
   "  - 字数：",
   "  - 语气风格：",
   "  - 禁止事项：",
-  "【输出格式】：",
-  "【验收标准】：",
-  "【参考示例】（可选）",
+  "{{输出格式}}：",
+  "{{验收标准}}：",
+  "{{参考示例}}（可选）",
 ];
 
 /**
- * 把任意文本套进标准提示词模板：原文放进【输入内容】，其余字段留空待补。
+ * 把任意文本套进标准提示词模板：原文放进 {{输入内容}} 一行之后，其余字段留空待补。
  * 纯本地、确定性强，AI 不可用时也能得到同一份结构。
  */
 export function promptTemplate(text: string): string {
@@ -31,7 +33,7 @@ export function promptTemplate(text: string): string {
   const lines: string[] = [];
   for (const line of PROMPT_TEMPLATE_LINES) {
     lines.push(line);
-    if (line === "【输入内容】：" && body) lines.push(body);
+    if (line === "{{输入内容}}：" && body) lines.push(body);
   }
   return lines.join("\n");
 }
@@ -47,8 +49,8 @@ export function buildPolishInstruction(input: string): string {
     ...PROMPT_TEMPLATE_LINES,
     "要求：",
     "1. 保留原意与全部业务要求，不新增、不删减需求；",
-    "2. 保留【】占位符原样；无法判断的字段留空，不要编造；",
-    "3. 【输入内容】填入用户原文；【任务目标】用一句话概括；",
+    "2. 保留 {{}} 占位符原样；原文里用【】写的占位符统一改写为 {{}} 形式；无法判断的字段留空，不要编造；",
+    "3. {{输入内容}} 填入用户原文；{{任务目标}} 用一句话概括；",
     "4. 只输出润色后的提示词正文，不要解释、不要前后缀。",
     "待整理内容：",
     input,
@@ -68,7 +70,7 @@ export function extractText(r: unknown): string | null {
 }
 
 /**
- * 本地降级（宿主 AI 不可用时）：直接套用标准模板，原文进【输入内容】。
+ * 本地降级（宿主 AI 不可用时）：直接套用标准模板，原文进 {{输入内容}}。
  * 不经网络，永远可用，且与 AI 版本输出同一份骨架。
  */
 export function polishLocally(text: string): { text: string; via: "local" } | null {

@@ -10,7 +10,8 @@ test("buildPolishInstruction：保留占位符与「只出正文」约束", () =
   const text = buildPolishInstruction("帮我总结【内容】");
   assert.ok(text.includes("帮我总结【内容】"));
   assert.ok(text.includes("只输出润色后的提示词正文"));
-  assert.ok(text.includes("保留【】占位符"));
+  assert.ok(text.includes("保留 {{}} 占位符"));
+  assert.ok(text.includes("统一改写为 {{}} 形式"), "旧【】占位符改写为 {{}}");
 });
 
 test("extractText：兼容字符串 / text / content / choices 形态", () => {
@@ -25,10 +26,10 @@ test("extractText：兼容字符串 / text / content / choices 形态", () => {
 test("polishLocally：套用标准提示词模板，空输入返回 null", () => {
   const r = polishLocally("  帮我   写总结 ");
   assert.equal(r.via, "local");
-  for (const field of ["【角色】：", "【背景/上下文】：", "【任务目标】：", "【输入内容】：", "【约束要求】：", "【输出格式】：", "【验收标准】："]) {
+  for (const field of ["{{角色}}：", "{{背景/上下文}}：", "{{任务目标}}：", "{{输入内容}}：", "{{约束要求}}：", "{{输出格式}}：", "{{验收标准}}：", "{{参考示例}}（可选）"]) {
     assert.ok(r.text.includes(field), "缺字段 " + field);
   }
-  assert.ok(r.text.includes("帮我   写总结"), "原文完整进入【输入内容】");
+  assert.ok(r.text.includes("帮我   写总结"), "原文完整进入 {{输入内容}}");
   assert.equal(polishLocally("   "), null);
 });
 

@@ -36,6 +36,12 @@ export interface Card {
   sourceCardId?: string;
   /** 置顶固定：钉在列表顶部，不参与使用频率排序 */
   pinned?: boolean;
+  /**
+   * 填入时是否手动填充 {{变量}}（v2.9 三态）：
+   * true=弹窗填充变量；false=原样填入、不弹窗；
+   * undefined=自动判定（正文含 {{变量}} 才弹窗）。旧数据无此字段即自动。
+   */
+  manualVars?: boolean;
 }
 
 export interface State {

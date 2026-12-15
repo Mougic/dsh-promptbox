@@ -595,6 +595,43 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-deleted-remaining { color: var(--pbx-faint); font-size: var(--pbx-fs-xs); }
 .pbx-var-field { display: flex; flex-direction: column; gap: 5px; }
 
+/* ---------- 变量说明「？」/ 估算小字（2.9） ---------- */
+.pbx-title-icon, .pbx-entry-icon { color: var(--pbx-accent); }
+.pbx-label-row { display: flex; align-items: center; gap: 6px; }
+.pbx-var-help-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 20px; height: 20px; padding: 0; border-radius: var(--pbx-r-pill);
+  border: 0.5px solid var(--pbx-hairline); background: var(--pbx-surface);
+  color: var(--pbx-accent); font-size: var(--pbx-fs-xs); font-weight: 600; line-height: 1; cursor: pointer;
+  transition: background 120ms var(--pbx-ease), transform 120ms var(--pbx-spring);
+}
+.pbx-var-help-btn:hover { background: color-mix(in srgb, var(--pbx-accent) 12%, transparent); }
+.pbx-var-help-btn:active { transform: scale(0.92); }
+.pbx-var-help-btn:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
+.pbx-var-help-btn[aria-expanded="true"] {
+  background: var(--pbx-accent); color: var(--pbx-accent-contrast); border-color: transparent;
+}
+.pbx-var-help-pop {
+  position: fixed; z-index: 2147483600; width: min(320px, calc(100vw - 16px));
+  padding: 14px 16px; border-radius: var(--pbx-r-card);
+  border: 0.5px solid var(--pbx-hairline); background: var(--pbx-panel-bg);
+  box-shadow: var(--pbx-shadow-2);
+  backdrop-filter: blur(32px) saturate(190%); -webkit-backdrop-filter: blur(32px) saturate(190%);
+  animation: pbx-in 150ms var(--pbx-spring);
+}
+.pbx-var-help-title { font-size: var(--pbx-fs); font-weight: 600; margin-bottom: 6px; }
+.pbx-var-help-body { margin: 0 0 10px; font-size: var(--pbx-fs-sm); color: var(--pbx-muted); line-height: 1.6; }
+.pbx-var-help-example {
+  padding: 10px 12px; border-radius: var(--pbx-r-control); background: var(--pbx-surface);
+  font-family: var(--pbx-font-mono); font-size: var(--pbx-fs-sm); line-height: 1.7;
+  white-space: pre-wrap; word-break: break-word;
+}
+.pbx-var-help-example strong { font-weight: 600; color: var(--pbx-accent); }
+.pbx-token-estimate {
+  font-size: var(--pbx-fs-xs); color: var(--pbx-faint); text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-promptbox-root] *, [data-promptbox-root] *::before, [data-promptbox-root] *::after {
     animation: none !important; transition: none !important;

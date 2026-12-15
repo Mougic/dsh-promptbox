@@ -350,7 +350,7 @@ test("insertIntoComposer：contenteditable append 先移选区到末尾再 inser
   const el: any = {
     textContent: "原文", innerText: "原文", focus() {}, dispatchEvent() {},
     ownerDocument: {
-      execCommand(cmd: string, _ui: boolean, val?: string) { seq.push([cmd, val]); return true; },
+      execCommand(cmd: string, _ui: boolean, val?: string) { seq.push([cmd, val]); if (cmd === "insertText") { el.textContent += val; el.innerText = el.textContent; } return true; },
       getSelection: () => sel,
       createRange: () => range,
     },
@@ -366,7 +366,7 @@ test("insertIntoComposer：contenteditable replace selectAll 后插入，失败�
   const seq: any[] = [];
   const el: any = {
     textContent: "原文", innerText: "原文", focus() {}, dispatchEvent() {},
-    ownerDocument: { execCommand(cmd: string, _ui: boolean, val?: string) { seq.push([cmd, val]); return true; } },
+    ownerDocument: { execCommand(cmd: string, _ui: boolean, val?: string) { seq.push([cmd, val]); if (cmd === "insertText") { el.textContent = val; el.innerText = val; } return true; } },
   };
   const r = insertIntoComposer({ el, kind: "editable" } as Composer, "新", "replace");
   assert.equal(r.via, "execCommand");
