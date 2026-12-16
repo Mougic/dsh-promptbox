@@ -6,8 +6,8 @@ import type { Translate, Locale } from "./i18n.ts";
 import {
   cardBadges, cardTags, cardTitle, categoryName, estimateTokens, extractVariables, formatTime,
   hasLocalizedContent, isDirty, localizedCardPrompt, markdownBlocks, matchRanges, quickCards, remainingDays,
-  categorySelectOptions, cleanTagLabel, railCategories, recentlyDeleted, resolvePreviewSaveMode,
-  searchLinks, tagTaxonomy, visibleCards, windowLimit,
+  categorySelectOptions, cleanTagLabel, isPopoverInternalTarget, railCategories, recentlyDeleted, resolvePreviewSaveMode,
+  searchLinks, shouldClosePopoverOnFocusOut, tagTaxonomy, toggleTagSelection, visibleCards, windowLimit,
   type PreviewSaveMode, type SortMode,
 } from "./logic.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
@@ -94,6 +94,8 @@ export class Panel {
   private tagSelect: HTMLElement;
   private tagMenu: HTMLElement | null = null;
   private tagMenuCleanup: (() => void) | null = null;
+  /** 鼠标正按在标签菜单内（Safari 点按钮不聚焦，focusout 判定要认这次按下） */
+  private tagMenuPointerDown = false;
   private footEl: HTMLElement;
   private bannerEl: HTMLElement;
   private titleEl: HTMLElement;
@@ -169,10 +171,15 @@ export class Panel {
     this.dropLine = el("div", { class: "pbx-drop-line" });
     this.listEl = el("div", { class: "pbx-list", attrs: { role: "list" } });
     this.tagSelect = el("div", { class: "pbx-tag-filter" });
-    this.tagSelect.addEventListener("focusout", () => {
+    this.tagSelect.addEventListener("focusout", (ev: FocusEvent) => {
+      // 标签菜单挂 body 顶层、不在 tagSelect 内：焦点移到菜单选项不算离开，
+      // 否则 focusout 定时器会在 click 到达前关掉菜单，选项永远点不中（v3.2.1 根因）
+      const next = (ev.relatedTarget as Node | null) || document.activeElement;
+      if (!shouldClosePopoverOnFocusOut(next, [this.tagSelect, this.tagMenu], this.tagMenuPointerDown)) return;
       window.setTimeout(() => {
-        const active = document.activeElement;
-        if (this.tagMenu && (!active || !this.tagSelect.contains(active))) this.closeTagMenu();
+        if (shouldClosePopoverOnFocusOut(document.activeElement, [this.tagSelect, this.tagMenu], this.tagMenuPointerDown)) {
+          this.closeTagMenu();
+        }
       }, 0);
     });
     this.titleEl = el("span", { class: "pbx-title", text: host.t("panel.title") });
@@ -186,7 +193,8 @@ export class Panel {
     this.bannerEl = el("div", {});
     this.root = this.build();
     this.root.addEventListener("click", (ev) => {
-      if (this.tagMenu && !this.tagSelect.contains(ev.target as Node)) this.closeTagMenu();
+      // 菜单挂顶层不在 root 内，内部判定同时认触发器与菜单，避免误关
+      if (this.tagMenu && !isPopoverInternalTarget(ev.target as Node, [this.tagSelect, this.tagMenu])) this.closeTagMenu();
     });
     this.render();
     // 能力：#17 面板拖拽缩放 → 临界宽度自动切紧凑（并记忆偏好）
@@ -645,6 +653,7 @@ export class Panel {
   private closeTagMenu(): void {
     this.tagMenuCleanup?.();
     this.tagMenuCleanup = null;
+    this.tagMenuPointerDown = false;
     this.tagMenu?.remove();
     this.tagMenu = null;
     this.tagSelect.querySelector(".pbx-tag-trigger")?.setAttribute("aria-expanded", "false");
@@ -662,8 +671,7 @@ export class Panel {
     if (value.startsWith("t:")) {
       // 多标签 AND：点选切换，不关菜单，可连续选
       const tag = value.slice(2);
-      const tags = this.selectedTags();
-      this.setSelectedTags(tags.includes(tag) ? tags.filter((x) => x !== tag) : [...tags, tag]);
+      this.setSelectedTags(toggleTagSelection(this.selectedTags(), tag));
       this.renderList();
       this.renderFoot();
       this.refreshTagMenuChecks();
@@ -722,6 +730,14 @@ export class Panel {
       menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
     if (!groups.length) menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.empty") }));
+    // 菜单内按下：标记内部按下并阻止按钮抢焦点（click 照常触发），
+    // 避免触发器 focusout 在 click 前关菜单（Chromium 焦点移入菜单、Safari 焦点落 body 两种时序都覆盖）；
+    // 只拦按钮，菜单滚动条拖动不受影响
+    menu.addEventListener("mousedown", (ev) => {
+      this.tagMenuPointerDown = true;
+      if ((ev.target as HTMLElement).closest("button")) ev.preventDefault();
+    });
+    menu.addEventListener("mouseup", () => { this.tagMenuPointerDown = false; });
     // 挂顶层容器 + 视口定位翻转：不被面板 overflow 裁剪、不被遮罩盖住（v3.2 修复全部标签下拉无选项）
     mountTopLayer(menu);
     this.tagMenu = menu;

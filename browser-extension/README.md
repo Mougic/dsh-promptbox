@@ -1,4 +1,4 @@
-# PromptBox 浏览器扩展（v3.2.0）
+# PromptBox 浏览器扩展（v3.2.1）
 
 [English](README.en.md)
 

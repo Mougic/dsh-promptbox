@@ -513,6 +513,39 @@ export function clampPopover(
   return result;
 }
 
+/**
+ * 浮层内部目标判定（v3.2.1 标签下拉点击失效根因）：
+ * 浮层挂 body 顶层后不在触发器容器内，点击浮层选项时焦点从触发器移到选项，
+ * 触发器的 focusout 若只看触发器容器会误判「焦点离开」并在 click 到达前关掉浮层，
+ * 选项 click 永远不触发。判定内部目标必须同时认触发器与浮层两个容器。
+ */
+export function isPopoverInternalTarget(
+  target: { contains?: (node: any) => boolean } | null | undefined,
+  containers: Array<{ contains?: (node: any) => boolean } | null | undefined>,
+): boolean {
+  if (!target) return false;
+  return containers.some((c) => !!c && (c === target || (typeof c.contains === "function" && c.contains(target))));
+}
+
+/**
+ * focusout 时是否关闭浮层：新焦点（relatedTarget / activeElement）在触发器或浮层内不关；
+ * 刚在浮层内按下鼠标（Safari 点按钮不聚焦、activeElement 变 body）也不关，
+ * 等 click 完成后再由选项自身逻辑决定去留。
+ */
+export function shouldClosePopoverOnFocusOut(
+  nextFocus: { contains?: (node: any) => boolean } | null | undefined,
+  containers: Array<{ contains?: (node: any) => boolean } | null | undefined>,
+  internalPointerDown = false,
+): boolean {
+  if (internalPointerDown) return false;
+  return !isPopoverInternalTarget(nextFocus, containers);
+}
+
+/** 多标签 AND 点选切换：已选则移除、未选则追加，保持顺序不重复 */
+export function toggleTagSelection(tags: string[], tag: string): string[] {
+  return tags.includes(tag) ? tags.filter((x) => x !== tag) : [...tags, tag];
+}
+
 /** 语言优先级：用户显式选择 > 文档语言 > 浏览器语言 > zh */
 export function resolveLocale(pref: UIPrefs["locale"], docLang?: string, navLang?: string): "zh" | "en" {
   if (pref === "zh" || pref === "en") return pref;

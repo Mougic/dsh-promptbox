@@ -1,4 +1,4 @@
-# PromptBox Browser Extension (v3.2.0)
+# PromptBox Browser Extension (v3.2.1)
 
 [中文](README.md)
 

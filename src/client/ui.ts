@@ -273,6 +273,11 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
     ]));
   }
   mountTopLayer(menu);
+  // 菜单项按下不抢焦点（click 照常触发）：同类下拉（分类/语言/频率/变量单选）
+  // 在弹窗内打开时，避免焦点离开触发器/输入框触发外部关闭或脏检查时序问题
+  menu.addEventListener("mousedown", (ev) => {
+    if ((ev.target as HTMLElement).closest("button")) ev.preventDefault();
+  });
   // 顶层容器 + 视口边界定位：空间不足自动向上翻转，不被面板裁剪/遮挡
   const reposition = () => {
     if (!menu.isConnected) return;

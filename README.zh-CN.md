@@ -16,7 +16,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.1
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 ## 安全更新
 
 1. 打开 PromptBox，进入「设置 → 数据 → 备份并更新」。
-2. 输入目标版本标签（例如 `v3.2.0`），点击「备份并继续」。
+2. 输入目标版本标签（例如 `v3.2.1`），点击「备份并继续」。
 3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
 4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
 
