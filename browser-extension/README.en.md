@@ -1,9 +1,9 @@
-# PromptBox Browser Extension (v3.2.1)
+# PromptBox Browser Extension (v3.2.2)
 
 [中文](README.md)
 
 Browser extension edition of PromptBox: Manifest V3 for Chrome / Edge / Firefox.
-It injects a "💡 提示词" (Prompt) entry next to the composer on AI chat pages;
+It injects a draggable "💡 提示词" (Prompt) entry on AI chat pages (drag to place it anywhere; it snaps to the nearest edge and remembers its position);
 clicking it opens a panel (categories / search / tags / quick favorites / preview /
 variable filling / create & edit) and inserts the selected card into the composer.
 Data interoperates with the DSH plugin and promptbox-skill via import/export files;
@@ -28,8 +28,8 @@ Prebuilt `dist/` and `dist-firefox/` text artifacts are committed; icon PNGs are
 1. Open `chrome://extensions` (Edge: `edge://extensions`).
 2. Enable "Developer mode".
 3. Click "Load unpacked" and select the `dist/` folder in this directory.
-4. Open a supported site (e.g. ChatGPT): a "💡 提示词" entry appears next to the
-   composer. The toolbar icon opens the popup panel (primary action: copy).
+4. Open a supported site (e.g. ChatGPT): a "💡 提示词" entry appears on the page
+   (bottom-right by default, draggable with edge snapping). The toolbar icon opens the popup panel (primary action: copy).
 
 ### Firefox
 
@@ -52,8 +52,8 @@ Prebuilt `dist/` and `dist-firefox/` text artifacts are committed; icon PNGs are
 
 Each site's hosts, composer selector candidates, injection anchor and event mode
 live in [`src/sites.ts`](src/sites.ts); site redesigns only need config changes.
-If no composer is found, nothing breaks: the entry falls back to a floating
-button and selected cards are copied to the clipboard for manual pasting.
+If no composer is found, nothing breaks: the entry stays draggable and selected
+cards are copied to the clipboard for manual pasting.
 
 Insert semantics match the DSH plugin: the composer selection is snapshotted
 before the panel opens — a manual selection is replaced in place, no selection

@@ -1,13 +1,27 @@
-// content.ts — content script 入口：在 7 个 AI 对话页输入框旁注入「💡 提示词」入口。
-// - 入口 mousedown 时先快照输入框选区（面板抢焦点前），手动选区只换选区、无选区全量替换；
-// - SPA 页面用 MutationObserver 防抖重定位，输入框消失时降级右下角浮层入口；
+// content.ts — content script 入口：在 7 个 AI 对话页注入可拖动的「💡 提示词」入口。
+// - 入口固定浮层：鼠标/触摸拖动任意放置，松手靠左右边吸附，位置全局持久化
+//   （chrome.storage.local，不按站点区分）；轻点（位移≤阈值）打开/关闭面板；
+// - 面板跟随入口展开（靠左向右、靠右向左，不越界，小屏钳制）；
+// - pointerdown 时先快照输入框选区（面板抢焦点前），手动选区只换选区、无选区全量替换；
+// - SPA 页面用 MutationObserver 防抖重定位，入口脱离文档时重新挂回（位置保留）；
 // - 填入走 inject.attemptInsert（dom.ts 选区/校验逻辑），失败降级剪贴板并如实提示；
 // - 任何一步失败都静默降级，绝不向宿主页面抛错或刷屏日志。
 import { ENTRY_MARK, composerText, snapshotComposerSelection, type Composer, type ComposerSelection } from "../../src/client/dom.ts";
 import { adapterForHost } from "./sites.ts";
-import { attemptInsert, decideEntryMode, findAnchor, findSiteComposer, recheckInserted } from "./inject.ts";
+import { attemptInsert, findSiteComposer, recheckInserted } from "./inject.ts";
 import { initExtStore, type ExtStoreHandle } from "./ext-store.ts";
 import { createPanel, type Panel } from "./panel.ts";
+import {
+  ENTRY_POSITION_KEY,
+  clampEntryPosition,
+  defaultEntryPosition,
+  isDragMovement,
+  panelPlacement,
+  parseEntryPosition,
+  serializeEntryPosition,
+  snapEntryPosition,
+  type EntryPosition,
+} from "./entry-position.ts";
 
 const adapter = adapterForHost(location.hostname);
 if (adapter && !(window as any).__promptboxExtInjected) {
@@ -30,19 +44,62 @@ async function main(): Promise<void> {
   entry.type = "button";
   entry.setAttribute(ENTRY_MARK, "1");
   entry.textContent = "💡 提示词";
-  entry.title = "PromptBox 提示词盒子";
+  entry.title = "PromptBox 提示词盒子（可拖动放置，松手靠边吸附）";
   entry.style.cssText = [
-    "display:inline-flex", "align-items:center", "gap:4px", "margin:4px 6px",
+    "position:fixed", "display:inline-flex", "align-items:center", "gap:4px",
     "padding:4px 12px", "border:1px solid rgba(0,0,0,.15)", "border-radius:999px",
-    "background:#fff", "color:#1d1d1f", "font-size:13px", "cursor:pointer",
+    "background:#fff", "color:#1d1d1f", "font-size:13px", "cursor:grab",
     "box-shadow:0 1px 4px rgba(0,0,0,.12)", "z-index:2147483000",
+    "touch-action:none", "user-select:none", "-webkit-user-select:none",
+    "margin:0", "white-space:nowrap",
   ].join(";");
 
   const panelHost = document.createElement("div");
   panelHost.setAttribute("data-promptbox-panel-host", "1");
-  panelHost.style.cssText = [
-    "position:fixed", "right:16px", "bottom:72px", "z-index:2147483001", "display:none",
-  ].join(";");
+  panelHost.style.cssText = ["position:fixed", "z-index:2147483001", "display:none"].join(";");
+
+  const viewport = () => ({ width: window.innerWidth, height: window.innerHeight });
+  const entrySize = () => {
+    const rect = entry.getBoundingClientRect();
+    return { width: rect.width || 96, height: rect.height || 32 };
+  };
+
+  // 全局位置：优先读持久化，损坏/无记录用右下角默认
+  let position: EntryPosition =
+    parseEntryPosition(handle.mirror.getItem(ENTRY_POSITION_KEY)) ||
+    defaultEntryPosition({ width: 96, height: 32 }, viewport());
+
+  function applyPosition(animate = false): void {
+    entry.style.transition = animate ? "left .22s ease, top .22s ease" : "none";
+    entry.style.left = `${position.left}px`;
+    entry.style.top = `${position.top}px`;
+    entry.style.right = "auto";
+    entry.style.bottom = "auto";
+    if (panelOpen) placePanel();
+  }
+
+  function savePosition(): void {
+    try {
+      handle.mirror.setItem(ENTRY_POSITION_KEY, serializeEntryPosition(position));
+    } catch {
+      /* 持久化失败不影响本次使用 */
+    }
+  }
+
+  /** 面板跟随入口：靠左向右展开、靠右向左展开，钳制不越界 */
+  function placePanel(): void {
+    const size = entrySize();
+    const rect = panelHost.getBoundingClientRect();
+    const panelSize = {
+      width: rect.width || Math.min(680, window.innerWidth * 0.94),
+      height: rect.height || Math.min(640, window.innerHeight * 0.88),
+    };
+    const placed = panelPlacement({ ...position, ...size }, panelSize, viewport());
+    panelHost.style.left = `${placed.left}px`;
+    panelHost.style.top = `${placed.top}px`;
+    panelHost.style.right = "auto";
+    panelHost.style.bottom = "auto";
+  }
 
   function ensurePanel(): Panel {
     if (panel) return panel;
@@ -84,54 +141,119 @@ async function main(): Promise<void> {
     panelOpen = open;
     if (open) ensurePanel().refresh();
     panelHost.style.display = open ? "block" : "none";
+    if (open) placePanel();
   }
 
-  // mousedown 先于焦点转移：此刻快照选区，面板打开后选区丢失也能还原替换
-  entry.addEventListener("mousedown", (event) => {
-    event.preventDefault();
+  // ---- 拖动：pointer 事件统一鼠标/触摸；阈值内算点击，超阈值算拖动 ----
+  let drag: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originLeft: number;
+    originTop: number;
+    moved: boolean;
+  } | null = null;
+  let suppressClickUntil = 0;
+
+  entry.addEventListener("pointerdown", (event) => {
+    // 先于焦点转移快照选区，面板打开后选区丢失也能还原替换
     const composer = findSiteComposer(document, adapter!) || currentComposer;
     currentComposer = composer;
     snapshot = composer ? snapshotComposerSelection(composer) : null;
+    drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originLeft: position.left,
+      originTop: position.top,
+      moved: false,
+    };
+    try {
+      entry.setPointerCapture(event.pointerId);
+    } catch {
+      /* 捕获失败仍可拖动，只是移出元素会丢事件 */
+    }
+    entry.style.cursor = "grabbing";
+    event.preventDefault(); // 防文本选择与页面滚动干扰
   });
-  entry.addEventListener("click", () => setPanelOpen(!panelOpen));
+
+  entry.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && !isDragMovement(dx, dy)) return;
+    drag.moved = true;
+    const clamped = clampEntryPosition(
+      { left: drag.originLeft + dx, top: drag.originTop + dy },
+      entrySize(),
+      viewport(),
+    );
+    position = { ...position, ...clamped };
+    applyPosition(false);
+    event.preventDefault();
+  });
+
+  function endDrag(event: PointerEvent): void {
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    const wasDrag = drag.moved;
+    drag = null;
+    entry.style.cursor = "grab";
+    if (!wasDrag) return; // 轻点：交给 click 开关面板
+    position = snapEntryPosition(position, entrySize(), viewport());
+    applyPosition(true); // 吸附动画
+    savePosition();
+    suppressClickUntil = Date.now() + 350; // 拖动松手不误开面板
+    event.preventDefault();
+  }
+  entry.addEventListener("pointerup", endDrag);
+  entry.addEventListener("pointercancel", endDrag);
+
+  entry.addEventListener("click", (event) => {
+    if (Date.now() < suppressClickUntil) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    setPanelOpen(!panelOpen);
+  });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && panelOpen) setPanelOpen(false);
   });
 
-  /** 把入口放到输入框旁；找不到输入框/锚点时浮层常驻右下角 */
-  function placeEntry(): void {
-    const composer = findSiteComposer(document, adapter!);
-    const anchor = findAnchor(document, adapter!);
-    currentComposer = composer;
-    const mode = decideEntryMode(composer, anchor);
-    if (mode === "floating") {
-      entry.style.position = "fixed";
-      entry.style.right = "16px";
-      entry.style.bottom = "16px";
-      if (entry.parentElement !== document.body) document.body.appendChild(entry);
-      return;
-    }
-    entry.style.position = "";
-    entry.style.right = "";
-    entry.style.bottom = "";
-    const target = anchor || composer!.el.parentElement || composer!.el;
-    if (entry.parentElement === target.parentElement && entry.nextSibling === target) return;
-    if (adapter!.injectPosition === "after") target.after(entry);
-    else target.before(entry);
-  }
+  // 窗口尺寸变化：入口钳制回可视区并保持吸附侧，面板跟随
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  window.addEventListener("resize", () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      position = snapEntryPosition(position, entrySize(), viewport());
+      applyPosition(false);
+      savePosition();
+    }, 120);
+  });
 
+  document.body.appendChild(entry);
   document.body.appendChild(panelHost);
-  placeEntry();
+  // 挂载后按真实尺寸钳制/吸附一次（持久化位置可能来自不同窗口尺寸）
+  position = snapEntryPosition(position, entrySize(), viewport());
+  applyPosition(false);
+  currentComposer = findSiteComposer(document, adapter!);
 
-  // SPA 路由/重渲染后输入框会被替换：防抖观察，只在入口脱离文档或位置失效时重放
+  // SPA 路由/重渲染后入口可能被清掉：防抖观察，脱离文档时挂回原位置
   let timer: ReturnType<typeof setTimeout> | null = null;
   const observer = new MutationObserver(() => {
     if (timer) return;
     timer = setTimeout(() => {
       timer = null;
       try {
-        if (!entry.isConnected) placeEntry();
-        else if (currentComposer && !currentComposer.el.isConnected) placeEntry();
+        if (!entry.isConnected) {
+          document.body.appendChild(entry);
+          applyPosition(false);
+        }
+        if (!panelHost.isConnected) document.body.appendChild(panelHost);
+        if (currentComposer && !currentComposer.el.isConnected) {
+          currentComposer = findSiteComposer(document, adapter!);
+        }
       } catch {
         /* 宿主 DOM 异常时静默，下轮观察再试 */
       }

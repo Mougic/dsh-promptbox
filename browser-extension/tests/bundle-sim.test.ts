@@ -82,6 +82,9 @@ test("模拟页：dist/content.js 注入浮层入口、首装 35 预置、点击
     Event,
     document: documentStub,
     location: { hostname: "chatgpt.com" },
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener() {},
     navigator: {},
     MutationObserver: class {
       observe() {}
@@ -117,10 +120,19 @@ test("模拟页：dist/content.js 注入浮层入口、首装 35 预置、点击
   // 浮层入口已注入 body（无输入框降级路径）
   const entry = body.children.find((c: any) => String(c.textContent).includes("提示词"));
   assert.ok(entry, "应注入 💡 提示词入口");
-  assert.equal(entry.style.position, "fixed");
+  assert.ok(String(entry.style.cssText).includes("position:fixed"));
+
+  // 入口默认吸附右下角（可拖动浮层）
+  assert.equal(entry.style.left, "1168px");
+  assert.equal(entry.style.top, "756px");
 
   // 点击入口打开面板（Shadow DOM 面板挂到 panel host）
-  for (const fn of entry._listeners.mousedown || []) fn({ preventDefault() {} });
+  for (const fn of entry._listeners.pointerdown || []) {
+    fn({ preventDefault() {}, pointerId: 1, clientX: 1200, clientY: 770 });
+  }
+  for (const fn of entry._listeners.pointerup || []) {
+    fn({ preventDefault() {}, pointerId: 1, clientX: 1200, clientY: 770 });
+  }
   entry.click();
   const panelHost = body.children.find((c: any) => c !== entry);
   assert.ok(panelHost, "应有面板宿主元素");
