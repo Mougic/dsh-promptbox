@@ -1,4 +1,4 @@
-# PromptBox 浏览器扩展（v3.3.0）
+# PromptBox 浏览器扩展（v3.3.1）
 
 [English](README.en.md)
 
@@ -26,7 +26,7 @@ npm test              # 单测 + 模拟 DOM 页实测
 npm run package       # 可选：打 zip（本地分发，zip 不进仓库）
 ```
 
-仓库里已提交构建好的 `dist/` 与 `dist-firefox/` 文本产物；图标 PNG 不提交二进制，加载前先跑一次 `npm run build:ext` 生成图标（一条命令，无需单独 install，仓库根有 esbuild 即可）。
+两种装法二选一：**① GitHub 源码包**：下载解压后直接选 `browser-extension/dist/` 加载即可，不用构建（仓库 manifest 不声明图标文件，工具栏为浏览器默认图标，功能不受影响）；**② 打包 zip**：解压后选解压根目录加载，带完整图标。图标 PNG 是二进制不进仓库，由构建生成、打包时注入 zip。
 
 ### Chrome / Edge
 

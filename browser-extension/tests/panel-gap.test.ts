@@ -116,7 +116,7 @@ test("设置页：五组（通用/外观/站点/数据与备份/关于）+ 邮�
     assert.ok(html.includes(group), `缺分组 ${group}`);
   }
   assert.ok(html.includes("English"));
-  assert.ok(html.includes("3.3.0"));
+  assert.ok(html.includes("3.3.1"));
   assert.ok(html.includes("releases"));
   assert.ok(html.includes("promptbox-browser"), "关于应链独立仓");
   assert.ok(html.includes('data-action="mail-export"'));

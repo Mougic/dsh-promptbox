@@ -1687,7 +1687,7 @@ export function createPanel(
         const mailto = buildMailto({
           cardCount: store.state.cards.filter((c: any) => !c.deletedAt).length,
           categoryCount: store.state.categories.length,
-          version: "3.3.0",
+          version: "3.3.1",
           locale,
         });
         window.location.href = mailto;

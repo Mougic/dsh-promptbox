@@ -1,4 +1,4 @@
-# PromptBox Browser Extension (v3.3.0)
+# PromptBox Browser Extension (v3.3.1)
 
 
 Standalone repo: [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser) (MIT),
@@ -25,7 +25,7 @@ npm test              # unit tests + simulated-DOM page test
 npm run package       # optional: zip for local distribution (zips are not committed)
 ```
 
-Prebuilt `dist/` and `dist-firefox/` text artifacts are committed; icon PNGs are generated at build time (no binaries in the repo), so run `npm run build:ext` once before loading.
+Two ways to install: **(1) GitHub source archive** — unzip and load `browser-extension/dist/` directly, no build needed (the repo manifest declares no icon files, so the toolbar shows the browser default icon; functionality is unaffected); **(2) packaged zip** — unzip and load the extracted root folder, with full icons. Icon PNGs are binaries, not committed; they are generated at build time and injected into the zip when packaging.
 
 ### Chrome / Edge
 

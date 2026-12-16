@@ -86,14 +86,22 @@ for (const file of ["logic.ts", "dom.ts"]) {
   await emit(path.join("core", "client", file), rewriteClientImports(raw), path.join("src/client", file));
 }
 
+// dist/ 与 dist-firefox/ 文本产物（manifest 无图标声明，源码包选 dist 即可加载；
+// icons/*.png 二进制不镜像，打包 zip 时由 package.mjs 注入）
+for (const dir of ["dist", "dist-firefox"]) {
+  for (const f of ["manifest.json", "content.js", "popup.js", "background.js", "popup.html"]) {
+    await emit(path.join(dir, f), await readFile(path.join(extRoot, dir, f)), path.join("browser-extension", dir, f));
+  }
+}
+
 // README（中英）：构建口径改独立仓根目录
 for (const [file, zh] of [["README.md", true], ["README.en.md", false]]) {
   let text = await readFile(path.join(extRoot, file), "utf8");
   text = text
     .replace("cd browser-extension\nnpm run build:ext", "npm install\nnpm run build:ext")
     .replace("先构建（仓库根已 `npm install` 时可直接构建，esbuild 自动复用根目录依赖）：", "先构建：")
-    .replace("仓库里已提交构建好的 `dist/` 与 `dist-firefox/` 文本产物；图标 PNG 不提交二进制，加载前先跑一次 `npm run build:ext` 生成图标（一条命令，无需单独 install，仓库根有 esbuild 即可）。",
-      "图标 PNG 由构建时生成、不提交二进制，加载前先 `npm install && npm run build:ext`。")
+    .replace("**① GitHub 源码包**：下载解压后直接选 `browser-extension/dist/` 加载即可，不用构建",
+      "**① GitHub 源码包**：下载解压后直接选根目录下的 `dist/` 加载即可，不用构建")
     .replace("`browser-extension/` 为开发源，发版时同步脚本镜像到独立仓，问题反馈两仓均可",
       "本仓由原仓 `browser-extension/` 同步脚本镜像生成，问题反馈两仓均可");
   await emit(file, text, path.join("browser-extension", file));
@@ -103,7 +111,7 @@ for (const [file, zh] of [["README.md", true], ["README.en.md", false]]) {
 await emit("LICENSE", await readFile(path.join(repoRoot, "LICENSE")), "LICENSE");
 await emit(
   ".gitignore",
-  "node_modules/\ndist/\ndist-firefox/\n*.zip\n",
+  "node_modules/\ndist/icons/\ndist-firefox/icons/\n.package/\n*.zip\n",
   "(generated)",
 );
 await emit(

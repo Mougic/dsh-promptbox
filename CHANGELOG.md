@@ -8,6 +8,12 @@
 
 - **邮件排查文档**：新增 `docs/mail-troubleshooting.md`（分层排查：失败分类→探活四分类→复制诊断看 attempts/stage→SMTP 配置配对→自动备份退避；明确探活通≠发送通、不要反复试配置），中英 README 邮件章节链入。纯文档，不升版本号。
 
+## [3.3.1] - 2026-12-16
+
+### Fixed
+
+- **浏览器扩展源码包无法加载**：仓库 `dist/` 的 manifest 声明了 `icons/*.png`，但图标 PNG 是二进制、不进仓库，GitHub 源码包解压选 `browser-extension/dist` 加载被 Chrome/Edge 以「Couldn't load icon icons/icon16.png」拒绝。修复：仓库 dist/dist-firefox 的 manifest 不再声明 icons/default_icon（工具栏用浏览器默认图标、功能不受影响），源码包解压直接选 dist 即可加载；打包 zip 时注入完整图标声明与 PNG，正式包图标不丢。新增自动测试与 validate 校验：manifest 引用的每个文件必须存在于 dist，防复发。独立仓 promptbox-browser 同步修复并带上 dist 文本产物，源码包同样可直接加载。
+
 ## [3.3.0] - 2026-12-16
 
 ### Added

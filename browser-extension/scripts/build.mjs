@@ -34,16 +34,14 @@ function manifestFor(browser) {
     description:
       "提示词库：分类/搜索/标签/收藏，在 ChatGPT、Claude、Gemini、DeepSeek、豆包、Kimi、通义对话页输入框旁一键填入，支持变量填充与 Markdown/JSON 导入导出。",
     default_locale: undefined,
-    icons: {
-      16: "icons/icon16.png",
-      32: "icons/icon32.png",
-      48: "icons/icon48.png",
-      128: "icons/icon128.png",
-    },
+    // 仓库内 dist 的 manifest 不声明 icons/default_icon：图标 PNG 是二进制、
+    // 不进仓库（快照推送只支持 UTF-8），声明了缺失文件会让 Chrome/Edge
+    // 从 GitHub 源码包加载时直接拒绝（Couldn't load icon）。无图标声明时
+    // 浏览器用默认图标、功能不受影响；打包 zip 时 package.mjs 注入完整
+    // icons 声明并带上构建生成的 PNG，正式包图标不丢。
     action: {
       default_title: "PromptBox 提示词盒子",
       default_popup: "popup.html",
-      default_icon: { 16: "icons/icon16.png", 32: "icons/icon32.png" },
     },
     // 权限最小化：storage + contextMenus（页面右键存卡）+ scripting
     // （仅动态注册用户授权的自定义站点）+ 7 站点 host 权限；

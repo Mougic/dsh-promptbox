@@ -71,7 +71,23 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
     check(!manifest.browser_specific_settings, `${dirName}: Chrome 版不应含 browser_specific_settings`);
   }
 
-  for (const f of ["content.js", "popup.js", "background.js", "popup.html", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"]) {
+  // 源码包可加载性：仓库 dist 的 manifest 不得声明未提交的图标 PNG
+  // （二进制不进仓库，声明缺失文件会被 Chrome/Edge 拒绝加载）；
+  // manifest 引用的每个文件都必须真实存在于 dist 中。
+  check(!manifest.icons, `${dirName}: 仓库 manifest 不应声明 icons（图标由打包 zip 注入）`);
+  check(!manifest.action?.default_icon, `${dirName}: 仓库 manifest 不应声明 action.default_icon`);
+  const referenced = [
+    manifest.action?.default_popup,
+    manifest.background?.service_worker,
+    ...(manifest.background?.scripts ?? []),
+    ...(manifest.content_scripts ?? []).flatMap((s) => s.js ?? []),
+    ...Object.values(manifest.icons ?? {}),
+    ...Object.values(manifest.action?.default_icon ?? {}),
+  ].filter(Boolean);
+  for (const f of referenced) {
+    check(existsSync(path.join(dir, f)), `${dirName}/${f} 被 manifest 引用但缺失（源码包将无法加载）`);
+  }
+  for (const f of ["content.js", "popup.js", "background.js", "popup.html"]) {
     check(existsSync(path.join(dir, f)), `${dirName}/${f} 缺失`);
   }
   // MV3 禁止远程代码：产物不应出现远程 script 引用

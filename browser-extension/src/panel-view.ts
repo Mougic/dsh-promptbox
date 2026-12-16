@@ -43,7 +43,7 @@ export const RELEASES_URL = "https://github.com/Mougic/dsh-promptbox/releases";
 export const STANDALONE_REPO_URL = "https://github.com/Mougic/promptbox-browser";
 export const ORIGINAL_REPO_URL = "https://github.com/Mougic/dsh-promptbox";
 /** 关于页展示版本（与本轮面板功能对应；manifest/package 版本由发版流程统一升） */
-export const PANEL_VERSION = "3.3.0";
+export const PANEL_VERSION = "3.3.1";
 
 // ---------- SVG 线性图标（替 emoji/文字，currentColor 跟随主题） ----------
 const ICON_PATHS: Record<string, string> = {
