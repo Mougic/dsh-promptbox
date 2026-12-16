@@ -104,7 +104,7 @@ git push origin main
 dsh plugin --profile web remove dsh-promptbox
 
 # 2. 重新安装（用 tag 锁定版本，避免拉到不完整的 HEAD）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.2
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.3
 
 # 3. 完全退出 DSH 再启动（改了 package.json / patch 层必须重启）
 dsh --profile web
@@ -155,7 +155,7 @@ npm install -g pnpm
 用裸 Git 仓库 URL（如 `https://github.com/Mougic/dsh-promptbox.git`）重装已装过的插件时，依赖规格没有变化，DSH 安装器无法从依赖变更判断装了哪个包。改用带版本标签的规格更新（标签变化才产生依赖变更）：
 
 ```bash
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.2
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.3
 ```
 
 或先卸载旧版再用裸 URL 安装。装完完全重启 DSH。

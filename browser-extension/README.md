@@ -1,10 +1,11 @@
-# PromptBox 浏览器扩展（v3.2.2）
+# PromptBox 浏览器扩展（v3.2.3）
 
 [English](README.en.md)
 
 PromptBox（提示词盒子）的浏览器扩展版：Manifest V3，支持 Chrome / Edge / Firefox。
-在 AI 对话页注入可拖动的「💡 提示词」入口（拖动任意放置、松手靠边吸附、位置全局记住），点击打开面板（分类 / 搜索 / 标签 /
-收藏快捷区 / 预览 / 变量填充 / 新建编辑），选中卡片一键填入输入框。
+在 AI 对话页注入可拖动的「💡 提示词」入口（拖动任意放置、松手靠边吸附、位置全局记住；长按约 400ms 进入拖动模式），点击打开面板（分类多级/链接 / 收藏夹 / 搜索推荐排序 / 多标签筛选 /
+收藏快捷区 / 预览三选一 / 变量填充 / 批量 / 最近删除 / 设置语言切换 / 备份快照），选中卡片一键填入输入框。
+卡片/分类/链接右键或长按出功能菜单；页面选中文本右键「存为提示词卡片」直接存入卡片库。
 数据与 DSH 插件、promptbox-skill 靠导入导出互通，不自动同步。
 
 ## 手动加载（当前分发方式）
@@ -63,9 +64,12 @@ npm run package       # 可选：打 zip（本地分发，zip 不进仓库）
 ## 权限说明（最小化）
 
 - `storage`：本地保存卡片库（`chrome.storage.local` / `browser.storage.local`）。
+- `contextMenus`：页面选中文本右键「存为提示词卡片」菜单（仅选区上下文出现；
+  选区文本由浏览器经菜单事件给出，不读页面内容）。为此新增最小 background
+  脚本（Chrome service worker / Firefox event page），只注册与处理该菜单点击存卡。
 - 7 站点的 `host_permissions`（共 10 条域名规则）：只为在这些页面注入入口与填入。
 - 不申请 `tabs`、`cookies`、`activeTab`、`scripting` 等任何其他权限；
-  无 background 脚本、无远程代码、无网络请求、无数据上报。
+  无远程代码、无网络请求、无数据上报。升级到含新权限版本时浏览器可能要求重新确认。
 
 ## 数据与互通
 
@@ -76,8 +80,8 @@ npm run package       # 可选：打 zip（本地分发，zip 不进仓库）
     DSH 插件导入会忽略该行。注意文件经 DSH 插件重新导出后该行消失，Markdown 不是无损通道。
   - **skill**：可导入 `presets.json`（对象）与 `custom-cards.json`（卡片数组）。
 - 导入支持合并（按 id 去重）与覆盖（保留预置卡）两种方式，导入前二次确认。
-- 多级分类（`parentId`）在扩展里只做缩进展示与透传，链接分类（`url`）显示 ↗ 外链；
-  层级编辑 UI 在 DSH 插件本体，扩展不重复实现。
+- 多级分类（`parentId`）与链接分类（`url`）在扩展里可完整管理（新建/编辑/移动/删除/挂链接），
+  与 DSH 插件同口径；收藏夹导入/浏览/搜索同出。
 
 ## 架构与复用
 
@@ -92,11 +96,12 @@ npm run package       # 可选：打 zip（本地分发，zip 不进仓库）
   DSH 版 `views.ts`/`app.ts` 与宿主强耦合（宿主 ctx、邮件/润色路由、
   localStorage 直读、全局样式），无法直接搬进扩展，故只重写视图层，
   数据与纯逻辑全部复用。Shadow DOM 同时隔离站点样式与面板样式。
-- 无 background 脚本：数据装配在 content script / 弹窗内完成，
-  因此避开 Chrome MV3 service worker 与 Firefox event page 的分歧；
-  两版 manifest 唯一差异是 Firefox 版多 `browser_specific_settings.gecko`
-  （id + 最低版本 115），其余完全一致。存储 API 差异（`browser.*` Promise
-  与 `chrome.*`）在 `src/storage.ts` 统一封装。
+- 最小 background（`src/background.ts`）：只注册页面右键「存为提示词卡片」
+  并处理点击存卡（复用同一数据层，落盘后退出）；Chrome 用 service worker、
+  Firefox 用 event page（`background.scripts`），菜单 API 差异
+  （`chrome.contextMenus` / `browser.menus`）在 `src/context-menu.ts` 抹平。
+  两版 manifest 其余差异只有 Firefox 多 `browser_specific_settings.gecko`
+  （id + 最低版本 115）。存储 API 差异在 `src/storage.ts` 统一封装。
 
 ## 已知限制
 
@@ -105,4 +110,7 @@ npm run package       # 可选：打 zip（本地分发，zip 不进仓库）
 - Firefox 临时载入重启失效；正式签名分发未做。Chrome/Edge 未上架商店，手动加载有开发者模式提示。
 - 弹窗版面板主操作是复制（弹窗无站点输入框）；页面内入口才是直接填入。
 - 扩展与 DSH 插件/skill 不自动同步，靠导入导出文件。
-- 面板暂无拖拽排序、批量操作、邮件备份、AI 润色（DSH 版功能未搬，数据格式兼容不受影响）。
+- 与 DSH 版差异（宿主专属搬不了）：邮件 SMTP 备份需 DSH host 半体，扩展改导出下载+本地快照；
+  AI 提示词格式需宿主模型，扩展用本地模板骨架；备份并更新 DSH 命令、宿主更新提示改为
+  设置里外链 GitHub Releases 手动更新；AI 回复另存按钮改为页面选区右键存卡。
+  拖拽排序暂未搬（固定+频率排序已对齐）。

@@ -61,6 +61,7 @@ export class ExtStorageMirror implements StorageLike {
   private map = new Map<string, string>();
   private api: ExtStorageApi;
   private externalListeners = new Set<(key: string) => void>();
+  private pending = new Set<Promise<void>>();
   /** 最近一次落盘失败（上层 Toast 用）；成功后清零 */
   lastError: string | null = null;
   onError: ((message: string) => void) | null = null;
@@ -104,7 +105,7 @@ export class ExtStorageMirror implements StorageLike {
   }
 
   private persist(op: () => Promise<void>): void {
-    op().then(
+    const task = op().then(
       () => {
         this.lastError = null;
       },
@@ -118,6 +119,13 @@ export class ExtStorageMirror implements StorageLike {
         }
       },
     );
+    this.pending.add(task);
+    void task.finally(() => this.pending.delete(task));
+  }
+
+  /** 等全部异步落盘完成（background 存卡后防 service worker 提前休眠丢写） */
+  async flush(): Promise<void> {
+    while (this.pending.size) await Promise.all([...this.pending]);
   }
 
   private applyExternal(changes: Record<string, { newValue?: any }>): void {

@@ -33,8 +33,8 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
   check(manifest.version === pkg.version, `${dirName}: manifest 版本 ${manifest.version} 与 package.json ${pkg.version} 不同步`);
   check(typeof manifest.name === "string" && manifest.name.length > 0, `${dirName}: 缺少 name`);
   check(
-    JSON.stringify(manifest.permissions) === JSON.stringify(["storage"]),
-    `${dirName}: permissions 必须仅为 ["storage"]，实际 ${JSON.stringify(manifest.permissions)}`,
+    JSON.stringify(manifest.permissions) === JSON.stringify(["storage", "contextMenus"]),
+    `${dirName}: permissions 必须仅为 ["storage", "contextMenus"]，实际 ${JSON.stringify(manifest.permissions)}`,
   );
   for (const banned of ["tabs", "cookies", "activeTab", "scripting", "webRequest", "<all_urls>"]) {
     check(!JSON.stringify(manifest).includes(`"${banned}"`), `${dirName}: 不应申请权限 ${banned}`);
@@ -47,7 +47,12 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
   check(cs && JSON.stringify(cs.matches) === JSON.stringify(ALL_MATCHES), `${dirName}: content_scripts.matches 与 sites.ts 不一致`);
   check(cs && JSON.stringify(cs.js) === JSON.stringify(["content.js"]), `${dirName}: content_scripts.js 应为 ["content.js"]`);
   check(manifest.action?.default_popup === "popup.html", `${dirName}: action.default_popup 应为 popup.html`);
-  check(!manifest.background, `${dirName}: 本扩展不应有 background（避开 SW/event page 分歧）`);
+  check(
+    browser === "firefox"
+      ? JSON.stringify(manifest.background) === JSON.stringify({ scripts: ["background.js"] })
+      : JSON.stringify(manifest.background) === JSON.stringify({ service_worker: "background.js" }),
+    `${dirName}: background 应为最小右键菜单脚本（Chrome service_worker / Firefox event page）`,
+  );
 
   if (browser === "firefox") {
     check(
@@ -58,11 +63,11 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
     check(!manifest.browser_specific_settings, `${dirName}: Chrome 版不应含 browser_specific_settings`);
   }
 
-  for (const f of ["content.js", "popup.js", "popup.html", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"]) {
+  for (const f of ["content.js", "popup.js", "background.js", "popup.html", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"]) {
     check(existsSync(path.join(dir, f)), `${dirName}/${f} 缺失`);
   }
   // MV3 禁止远程代码：产物不应出现远程 script 引用
-  for (const f of ["content.js", "popup.js", "popup.html"]) {
+  for (const f of ["content.js", "popup.js", "background.js", "popup.html"]) {
     const text = await readFile(path.join(dir, f), "utf8");
     check(!/src\s*=\s*["']https?:\/\//.test(text), `${dirName}/${f} 含远程脚本引用`);
     check(!/\beval\s*\(/.test(text), `${dirName}/${f} 含 eval`);
@@ -76,4 +81,4 @@ if (errors.length) {
   for (const e of errors) console.error(" - " + e);
   process.exit(1);
 }
-console.log(`validate OK: manifest 合法，版本 ${pkg.version} 同步，权限仅 storage + ${ALL_MATCHES.length} 条站点 host 权限，7 站点适配器齐全`);
+console.log(`validate OK: manifest 合法，版本 ${pkg.version} 同步，权限仅 storage+contextMenus + ${ALL_MATCHES.length} 条站点 host 权限，7 站点适配器齐全`);

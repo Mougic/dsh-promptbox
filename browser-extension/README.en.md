@@ -1,4 +1,4 @@
-# PromptBox Browser Extension (v3.2.2)
+# PromptBox Browser Extension (v3.2.3)
 
 [中文](README.md)
 
@@ -69,10 +69,16 @@ remembered locally (extension storage, never exported).
 ## Permissions (least privilege)
 
 - `storage`: local card library (`chrome.storage.local` / `browser.storage.local`).
+- `contextMenus`: the "存为提示词卡片" (Save as prompt card) page context menu,
+  shown only for text selections; the selected text is handed over by the
+  browser via the menu event — the extension never reads page content.
+  This requires a minimal background script (Chrome service worker /
+  Firefox event page) that only registers and handles that menu click.
 - `host_permissions` for the 7 sites (10 host patterns): only to inject the
   entry and insert text on those pages.
 - No `tabs`, `cookies`, `activeTab`, `scripting` or any other permission.
-  No background script, no remote code, no network requests, no telemetry.
+  No remote code, no network requests, no telemetry. Upgrading to a version
+  with a new permission may ask you to re-confirm in the browser.
 
 ## Data & interoperability
 
@@ -86,8 +92,9 @@ remembered locally (extension storage, never exported).
     from the DSH plugin drops that line, so Markdown is not lossless.
   - **skill**: imports `presets.json` (object) and `custom-cards.json` (card array).
 - Import supports merge (dedupe by id) and replace (presets kept), with confirmation.
-- Nested categories (`parentId`) are shown indented and passed through; link
-  categories (`url`) show an ↗ link. Hierarchy editing lives in the DSH plugin.
+- Nested categories (`parentId`) and link categories (`url`) are fully
+  manageable in the extension (create/edit/move/delete/link), same rules as
+  the DSH plugin; bookmark import/browsing/search included.
 
 ## Architecture & reuse
 
@@ -104,16 +111,18 @@ remembered locally (extension storage, never exported).
   mail/polish routes, direct localStorage, global styles) and cannot be moved
   into an extension as-is, so only the view is rewritten while data and pure
   logic are fully reused. Shadow DOM isolates panel and page styles.
-- No background script: data setup happens inside the content script / popup,
-  avoiding the Chrome MV3 service-worker vs Firefox event-page split. The only
-  manifest difference is Firefox's `browser_specific_settings.gecko`
-  (id + minimum version 115). `browser.*` vs `chrome.*` storage differences are
-  normalized in `src/storage.ts`.
+- Minimal background (`src/background.ts`): only registers the page
+  context menu and saves the selection as a card (same data layer, flushes
+  storage before exiting). Chrome uses a service worker, Firefox an event
+  page (`background.scripts`); menu API differences
+  (`chrome.contextMenus` / `browser.menus`) are normalized in
+  `src/context-menu.ts`. The only other manifest difference is Firefox's
+  `browser_specific_settings.gecko` (id + minimum version 115).
 
 ## Known limitations
 
 - Real-site insertion is pending on-device verification: only simulated-DOM
-  tests ran in the sandbox (12/12). The 7 sites' selectors are best-effort
+  tests ran in the sandbox (see test suite). The 7 sites' selectors are best-effort
   candidates based on public page structure; redesigns may require updating
   `src/sites.ts`.
 - Firefox temporary add-ons vanish on restart; no signed distribution yet.
@@ -121,5 +130,10 @@ remembered locally (extension storage, never exported).
 - The popup panel's primary action is copy (no composer in a popup);
   use the in-page entry for direct insertion.
 - No automatic sync with the DSH plugin / skill; use import/export files.
-- No drag sorting, batch operations, mail backup or AI polish in the panel yet
-  (DSH-only features; data format compatibility is unaffected).
+- Differences from the DSH plugin (host-only, cannot move): SMTP mail backup
+  needs the DSH host — the extension uses export downloads + local snapshots;
+  AI prompt formatting needs the host model — the extension uses the local
+  template skeleton; the DSH backup-and-update command and host update hints
+  become a GitHub Releases link in Settings; "save reply as prompt" becomes
+  the page-selection context menu. Drag sorting is not ported yet
+  (pinned + frequency ordering is aligned).

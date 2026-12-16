@@ -11,6 +11,7 @@ import { adapterForHost } from "./sites.ts";
 import { attemptInsert, findSiteComposer, recheckInserted } from "./inject.ts";
 import { initExtStore, type ExtStoreHandle } from "./ext-store.ts";
 import { createPanel, type Panel } from "./panel.ts";
+import { LONG_PRESS_MS, longPressCancelled } from "./context-menu.ts";
 import {
   ENTRY_POSITION_KEY,
   clampEntryPosition,
@@ -145,6 +146,8 @@ async function main(): Promise<void> {
   }
 
   // ---- 拖动：pointer 事件统一鼠标/触摸；阈值内算点击，超阈值算拖动 ----
+  // 长按（约 400ms）进入拖动模式：放大+阴影视觉反馈，之后移动即拖动、
+  // 松手靠边吸附；长按不误开面板。与直接拖动兼容（先移动则取消长按计时）。
   let drag: {
     pointerId: number;
     startX: number;
@@ -152,8 +155,18 @@ async function main(): Promise<void> {
     originLeft: number;
     originTop: number;
     moved: boolean;
+    longPressTimer: ReturnType<typeof setTimeout> | null;
+    longPressMode: boolean;
   } | null = null;
   let suppressClickUntil = 0;
+
+  function setDragVisual(active: boolean): void {
+    entry.style.transform = active ? "scale(1.12)" : "";
+    entry.style.boxShadow = active
+      ? "0 6px 20px rgba(0,113,227,.45)"
+      : "0 1px 4px rgba(0,0,0,.12)";
+    entry.style.borderColor = active ? "#0071e3" : "rgba(0,0,0,.15)";
+  }
 
   entry.addEventListener("pointerdown", (event) => {
     // 先于焦点转移快照选区，面板打开后选区丢失也能还原替换
@@ -167,6 +180,17 @@ async function main(): Promise<void> {
       originLeft: position.left,
       originTop: position.top,
       moved: false,
+      longPressMode: false,
+      longPressTimer: setTimeout(() => {
+        if (!drag || drag.pointerId !== event.pointerId || drag.moved) return;
+        drag.longPressMode = true;
+        setDragVisual(true);
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          /* 无振动能力忽略 */
+        }
+      }, LONG_PRESS_MS),
     };
     try {
       entry.setPointerCapture(event.pointerId);
@@ -181,8 +205,20 @@ async function main(): Promise<void> {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const dx = event.clientX - drag.startX;
     const dy = event.clientY - drag.startY;
-    if (!drag.moved && !isDragMovement(dx, dy)) return;
-    drag.moved = true;
+    if (!drag.moved && !drag.longPressMode) {
+      // 长按到点前先移动超阈值：取消长按计时，走直接拖动
+      if (longPressCancelled(dx, dy) && drag.longPressTimer) {
+        clearTimeout(drag.longPressTimer);
+        drag.longPressTimer = null;
+      }
+      if (!isDragMovement(dx, dy)) return;
+    }
+    if (!drag.moved) {
+      drag.moved = true;
+      if (drag.longPressTimer) clearTimeout(drag.longPressTimer);
+      drag.longPressTimer = null;
+      setDragVisual(true);
+    }
     const clamped = clampEntryPosition(
       { left: drag.originLeft + dx, top: drag.originTop + dy },
       entrySize(),
@@ -196,18 +232,25 @@ async function main(): Promise<void> {
   function endDrag(event: PointerEvent): void {
     if (!drag || event.pointerId !== drag.pointerId) return;
     const wasDrag = drag.moved;
+    const wasLongPress = drag.longPressMode;
+    if (drag.longPressTimer) clearTimeout(drag.longPressTimer);
     drag = null;
     entry.style.cursor = "grab";
-    if (!wasDrag) return; // 轻点：交给 click 开关面板
+    setDragVisual(false);
+    if (!wasDrag && !wasLongPress) return; // 轻点：交给 click 开关面板
+    // 拖动或长按松手：靠边吸附并保存，不误开面板
     position = snapEntryPosition(position, entrySize(), viewport());
     applyPosition(true); // 吸附动画
     savePosition();
-    suppressClickUntil = Date.now() + 350; // 拖动松手不误开面板
+    suppressClickUntil = Date.now() + 350;
     event.preventDefault();
   }
   entry.addEventListener("pointerup", endDrag);
   entry.addEventListener("pointercancel", endDrag);
 
+  entry.addEventListener("contextmenu", (event) => {
+    event.preventDefault(); // 长按拖动不弹系统菜单
+  });
   entry.addEventListener("click", (event) => {
     if (Date.now() < suppressClickUntil) {
       event.preventDefault();

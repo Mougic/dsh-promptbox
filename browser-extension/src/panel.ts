@@ -1,29 +1,67 @@
 // panel.ts — Shadow DOM 面板组件（content script 浮层与扩展弹窗共用）。
 // 数据/逻辑复用 core Store + client/logic；视图为扩展适配层（见 panel-view.ts 说明）。
 // 宿主差异只经 PanelHost 注入：content script 填入站点输入框，popup 复制到剪贴板。
+// UI 偏好（语言/收藏夹隐藏收起/分类收起/预览上次模式）经 core prefs 存同一
+// 存储镜像；备份快照经 core backups。Shadow DOM 隔离，不污染宿主页面。
 import type { Store } from "../../src/core/store.ts";
 import {
   allTags,
   applySystemMacros,
-  cardPromptText,
+  cardTitle,
   fillVariables,
+  hasLocalizedContent,
   loadVarMemory,
+  localizedCardPrompt,
   promptableVariables,
+  resolveLocale,
+  resolvePreviewSaveMode,
   saveVarMemory,
+  searchLinks,
   shouldPromptVars,
+  toggleTagSelection,
   visibleCards,
   type VarMemoryStorage,
 } from "../../src/client/logic.ts";
+import { loadUI, saveUI } from "../../src/core/prefs.ts";
+import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../../src/core/backups.ts";
+import { parseBookmarksHtml, planBookmarkImport } from "../../src/core/bookmarks.ts";
+import { polishLocally } from "../../src/core/polish.ts";
+import { categoryErrorText, panelT, type PanelLocale } from "./panel-i18n.ts";
 import {
+  batchBarHtml,
   cardListHtml,
+  categoryDeletable,
+  categoryEditorHtml,
+  categoryPickerHtml,
   categoryRailHtml,
+  contextMenuHtml,
+  dropdownMenuHtml,
   editorHtml,
+  folderLinkCount,
+  iconSvg,
+  linkListHtml,
+  linksForBookmarkView,
   previewHtml,
+  pullRefreshShouldTrigger,
   quickStripHtml,
+  recentDeletedHtml,
+  settingsHtml,
+  sheetDragShouldClose,
+  swipeOutcome,
   tagChipsHtml,
   variableFormHtml,
   variablePreviewHtml,
+  SWIPE_EDIT_DELETE_WIDTH,
+  SWIPE_FAV_WIDTH,
 } from "./panel-view.ts";
+import {
+  LONG_PRESS_MS,
+  clampMenuPosition,
+  longPressCancelled,
+  type ContextMenuItem,
+} from "./context-menu.ts";
+import { copyTextToClipboard } from "../../src/client/dom.ts";
+import { safeCategoryUrl } from "./transfer-ext.ts";
 import {
   exportExtJson,
   exportExtMarkdown,
@@ -42,72 +80,200 @@ export interface PanelHost {
   onClose?: () => void;
 }
 
+// 苹果风视觉：浅灰 #F5F5F7 / 白卡 / 系统蓝 #0071e3 / 语义色小面积点缀；
+// 变量驱动，深色模式只换变量值，全部新元素自动适配。
 const CSS = `
 :host { all: initial; }
-* { box-sizing: border-box; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
-.pb-root { width: min(680px, 94vw); max-height: min(640px, 88vh); display: flex; flex-direction: column;
-  background: #f5f5f7; color: #1d1d1f; border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.28);
-  overflow: hidden; font-size: 13px; }
-.pb-head { display: flex; gap: 8px; align-items: center; padding: 10px 12px; background: #fff; border-bottom: 1px solid #e5e5ea; }
-.pb-logo { font-weight: 600; white-space: nowrap; }
-.pb-search { flex: 1; min-width: 80px; padding: 6px 10px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 13px; }
-.pb-btn { padding: 5px 12px; border: 1px solid #d1d1d6; border-radius: 8px; background: #fff; cursor: pointer; font-size: 13px; white-space: nowrap; }
-.pb-btn:hover { background: #f0f0f5; }
-.pb-btn.primary { background: #0071e3; border-color: #0071e3; color: #fff; }
-.pb-btn.danger { color: #d70015; border-color: #f3c2c8; }
-.pb-quick { display: flex; gap: 6px; align-items: center; padding: 8px 12px 0; overflow-x: auto; }
-.pb-quick-label { color: #6e6e73; white-space: nowrap; }
-.pb-chip { padding: 3px 10px; border: 1px solid #d1d1d6; border-radius: 999px; background: #fff; cursor: pointer; white-space: nowrap; font-size: 12px; }
-.pb-chip:hover { border-color: #0071e3; color: #0071e3; }
+* { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif; }
+.pb-root {
+  --pb-bg: #f5f5f7; --pb-surface: #fff; --pb-surface-2: #ececf1; --pb-text: #1d1d1f;
+  --pb-muted: #6e6e73; --pb-faint: #86868b; --pb-border: #e5e5ea; --pb-border-strong: #d1d1d6;
+  --pb-accent: #0071e3; --pb-accent-soft: #e8f2fd; --pb-green: #248a3d; --pb-red: #d70015;
+  --pb-yellow-bg: #fff3cd; --pb-yellow-text: #7a5b00; --pb-menu-bg: rgba(255,255,255,.92);
+  --pb-shadow: 0 12px 40px rgba(0,0,0,.28); --pb-card-shadow: 0 1px 3px rgba(0,0,0,.06);
+  width: min(680px, 94vw); max-height: min(640px, 88vh); display: flex; flex-direction: column;
+  background: var(--pb-bg); color: var(--pb-text); border-radius: 16px; box-shadow: var(--pb-shadow);
+  overflow: hidden; font-size: 13px; line-height: 1.45;
+  animation: pb-panel-in .22s cubic-bezier(.32,.72,.35,1);
+  transform-origin: 50% 0;
+}
+@keyframes pb-panel-in { from { opacity: 0; transform: scale(.96) translateY(6px); } to { opacity: 1; transform: none; } }
+.pb-head { display: flex; gap: 8px; align-items: center; padding: 10px 12px; background: var(--pb-surface); border-bottom: 1px solid var(--pb-border); }
+.pb-logo { font-weight: 600; white-space: nowrap; font-size: 14px; }
+.pb-search { flex: 1; min-width: 80px; padding: 7px 11px; border: 1px solid var(--pb-border-strong); border-radius: 9px; font-size: 13px; background: var(--pb-bg); color: inherit; outline: none; }
+.pb-search:focus { border-color: var(--pb-accent); box-shadow: 0 0 0 3px var(--pb-accent-soft); }
+.pb-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 13px; border: 1px solid var(--pb-border-strong); border-radius: 9px; background: var(--pb-surface); color: inherit; cursor: pointer; font-size: 13px; white-space: nowrap; text-decoration: none; transition: background .15s, transform .1s; }
+.pb-btn:hover { background: var(--pb-surface-2); }
+.pb-btn:active { transform: scale(.97); }
+.pb-btn.primary { background: var(--pb-accent); border-color: var(--pb-accent); color: #fff; }
+.pb-btn.primary:hover { background: #0077ed; }
+.pb-btn.danger { color: var(--pb-red); border-color: #f3c2c8; }
+.pb-btn[disabled] { opacity: .45; cursor: default; }
+.pb-btn.is-active { background: var(--pb-accent); border-color: var(--pb-accent); color: #fff; }
+.pb-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border: 1px solid var(--pb-border-strong); border-radius: 9px; background: var(--pb-surface); color: var(--pb-muted); cursor: pointer; transition: background .15s, color .15s, transform .1s; flex-shrink: 0; }
+.pb-icon-btn:hover { background: var(--pb-surface-2); color: var(--pb-text); }
+.pb-icon-btn:active { transform: scale(.94); }
+.pb-icon-svg { display: block; flex-shrink: 0; }
+.pb-quick { display: flex; gap: 6px; align-items: center; padding: 8px 12px 0; overflow-x: auto; scrollbar-width: none; }
+.pb-quick::-webkit-scrollbar { display: none; }
+.pb-quick-label { color: var(--pb-muted); white-space: nowrap; }
+.pb-chip { padding: 4px 11px; border: 1px solid var(--pb-border-strong); border-radius: 999px; background: var(--pb-surface); color: inherit; cursor: pointer; white-space: nowrap; font-size: 12px; transition: border-color .15s, color .15s, transform .1s; }
+.pb-chip:hover { border-color: var(--pb-accent); color: var(--pb-accent); }
+.pb-chip:active { transform: scale(.96); }
 .pb-main { display: flex; flex: 1; min-height: 0; }
-.pb-rail { width: 150px; flex-shrink: 0; overflow-y: auto; padding: 8px 4px; border-right: 1px solid #e5e5ea; }
-.pb-cat { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 8px; cursor: pointer; }
-.pb-cat:hover { background: #ececf1; }
-.pb-cat.active { background: #0071e3; color: #fff; }
+.pb-rail { width: 158px; flex-shrink: 0; overflow-y: auto; padding: 8px 5px; border-right: 1px solid var(--pb-border); overscroll-behavior: contain; }
+.pb-cat { display: flex; align-items: center; gap: 3px; padding: 6px 8px; border-radius: 8px; cursor: pointer; color: inherit; text-decoration: none; transition: background .13s; -webkit-touch-callout: none; user-select: none; }
+.pb-cat:hover { background: var(--pb-surface-2); }
+.pb-cat.active { background: var(--pb-accent); color: #fff; }
 .pb-cat-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pb-cat-count { color: #86868b; font-size: 11px; }
+.pb-cat-count { color: var(--pb-faint); font-size: 11px; }
 .pb-cat.active .pb-cat-count { color: #d6e9fb; }
-.pb-cat-link { color: inherit; text-decoration: none; font-size: 11px; opacity: .75; }
-.pb-body { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 12px 12px; }
+.pb-cat-link { color: inherit; text-decoration: none; opacity: .75; display: inline-flex; padding: 2px; }
+.pb-cat-link:hover { opacity: 1; }
+.pb-cat-ext { display: inline-flex; opacity: .6; }
+.pb-cat-expand { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; flex-shrink: 0; color: var(--pb-faint); border-radius: 4px; transition: transform .18s; }
+.pb-cat-expand.open { transform: rotate(90deg); }
+.pb-cat-expand.is-leaf { visibility: hidden; }
+.pb-cat-expand.is-icon { color: var(--pb-muted); }
+.pb-cat.active .pb-cat-expand.is-icon { color: #d6e9fb; }
+.pb-cat.active .pb-cat-expand { color: #d6e9fb; }
+.pb-cat-add { color: var(--pb-accent); }
+.pb-cat-add .pb-cat-expand { color: var(--pb-accent); }
+.pb-rail-sep { height: 1px; background: var(--pb-border); margin: 7px 8px; }
+.pb-body { flex: 1; min-width: 0; overflow-y: auto; padding: 8px 12px 12px; overscroll-behavior: contain; position: relative; }
+.pb-pull { height: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; color: var(--pb-faint); font-size: 16px; transition: height .15s; }
+.pb-pull .pb-icon-svg { transition: transform .2s; }
+.pb-pull.ready { color: var(--pb-accent); }
+.pb-pull.ready .pb-icon-svg { transform: rotate(180deg); }
 .pb-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.pb-tag { padding: 2px 9px; border: 1px solid #d1d1d6; border-radius: 999px; background: #fff; cursor: pointer; font-size: 12px; }
-.pb-tag.active { background: #0071e3; border-color: #0071e3; color: #fff; }
-.pb-card { background: #fff; border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.pb-tag { padding: 3px 10px; border: 1px solid var(--pb-border-strong); border-radius: 999px; background: var(--pb-surface); color: inherit; cursor: pointer; font-size: 12px; transition: background .13s, color .13s, transform .1s; }
+.pb-tag:active { transform: scale(.95); }
+.pb-tag.active { background: var(--pb-accent); border-color: var(--pb-accent); color: #fff; }
+.pb-tag-clear { color: var(--pb-red); border-style: dashed; }
+.pb-batch-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: var(--pb-surface); border-radius: 11px; padding: 8px 10px; margin-bottom: 8px; box-shadow: var(--pb-card-shadow); animation: pb-fade-in .18s ease; }
+.pb-batch-count { color: var(--pb-muted); margin-right: auto; }
+.pb-batch-check { width: 17px; height: 17px; accent-color: var(--pb-accent); flex-shrink: 0; cursor: pointer; }
+@keyframes pb-fade-in { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.pb-swipe { position: relative; margin-bottom: 8px; border-radius: 12px; }
+.pb-swipe-bg { position: absolute; top: 0; bottom: 0; display: flex; overflow: hidden; border-radius: 12px; }
+.pb-swipe-left { left: 0; }
+.pb-swipe-right { right: 0; }
+.pb-swipe-action { border: 0; cursor: pointer; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11px; padding: 0 10px; }
+.pb-swipe-left .pb-swipe-action { width: 84px; }
+.pb-swipe-right .pb-swipe-action { width: 72px; }
+.pb-swipe-action.fav { background: #ff375f; }
+.pb-swipe-action.edit { background: #8e8e93; }
+.pb-swipe-action.danger { background: var(--pb-red); }
+.pb-card { position: relative; background: var(--pb-surface); border-radius: 12px; padding: 10px 12px; box-shadow: var(--pb-card-shadow); touch-action: pan-y; -webkit-touch-callout: none; transition: transform .22s cubic-bezier(.32,.72,.35,1), box-shadow .15s; will-change: transform; }
+.pb-card:hover { box-shadow: 0 3px 10px rgba(0,0,0,.1); }
+.pb-card.is-selected { outline: 2px solid var(--pb-accent); outline-offset: -2px; }
 .pb-card-head { display: flex; align-items: center; gap: 4px; }
-.pb-card-title { flex: 1; text-align: left; border: 0; background: none; font-size: 14px; font-weight: 600; cursor: pointer; padding: 0; color: inherit; }
-.pb-card-title:hover { color: #0071e3; }
-.pb-icon { border: 0; background: none; cursor: pointer; font-size: 14px; color: #86868b; padding: 2px 4px; }
-.pb-icon.fav { color: #d70015; }
+.pb-card-title { flex: 1; min-width: 0; text-align: left; border: 0; background: none; font-size: 14px; font-weight: 600; cursor: pointer; padding: 0; color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-card-title:hover { color: var(--pb-accent); }
+.pb-icon { border: 0; background: none; cursor: pointer; font-size: 15px; color: var(--pb-faint); padding: 3px 4px; display: inline-flex; align-items: center; border-radius: 6px; transition: color .13s, transform .1s; }
+.pb-icon:hover { color: var(--pb-accent); }
+.pb-icon:active { transform: scale(.9); }
+.pb-icon.fav { color: #ff375f; }
 .pb-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
-.pb-badge { background: #f0f0f5; color: #6e6e73; border-radius: 6px; padding: 1px 7px; font-size: 11px; }
-.pb-card-body { color: #424245; margin-top: 6px; line-height: 1.5; word-break: break-word; }
-.pb-card-actions { display: flex; gap: 8px; margin-top: 8px; }
-.pb-empty { color: #86868b; text-align: center; padding: 32px 0; }
-.pb-sheet { background: #fff; border-radius: 10px; padding: 14px; }
-.pb-sheet-title { font-size: 15px; font-weight: 600; margin-bottom: 12px; }
-.pb-field { display: block; margin-bottom: 10px; }
-.pb-field span { display: block; color: #6e6e73; margin-bottom: 4px; font-size: 12px; }
-.pb-field input, .pb-field select, .pb-field textarea { width: 100%; padding: 7px 10px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 13px; background: #fff; color: inherit; }
-.pb-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 12px; line-height: 1.6; max-height: 320px; overflow-y: auto; font-family: inherit; }
-.pb-note { color: #86868b; font-size: 12px; margin: 4px 0 10px; }
-.pb-var-preview-label { color: #6e6e73; font-size: 12px; margin: 10px 0 4px; }
-.pb-var-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 10px 12px; line-height: 1.6; max-height: 180px; overflow-y: auto; font-size: 13px; }
-.pb-var-unfilled { background: #fff3cd; color: #7a5b00; border-radius: 4px; padding: 0 2px; }
-.pb-sheet-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
-.pb-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #fff; border-top: 1px solid #e5e5ea; }
-.pb-toast { flex: 1; color: #424245; min-height: 16px; }
-.pb-toast.error { color: #d70015; }
+.pb-badge { background: var(--pb-surface-2); color: var(--pb-muted); border-radius: 6px; padding: 1px 7px; font-size: 11px; }
+.pb-card-body { color: #424245; margin-top: 6px; line-height: 1.5; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.pb-card-actions { display: flex; gap: 8px; margin-top: 9px; }
+.pb-link { display: flex; align-items: center; gap: 9px; background: var(--pb-surface); border-radius: 12px; padding: 9px 12px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--pb-card-shadow); transition: transform .13s, box-shadow .15s; -webkit-touch-callout: none; }
+.pb-link:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,.1); }
+.pb-link-globe { color: var(--pb-accent); display: inline-flex; }
+.pb-link-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pb-link-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-link-domain { color: var(--pb-faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-link-ext { color: var(--pb-faint); display: inline-flex; }
+.pb-empty { color: var(--pb-faint); text-align: center; padding: 32px 12px; }
+.pb-sheet { background: var(--pb-surface); border-radius: 14px; padding: 8px 16px 16px; box-shadow: var(--pb-card-shadow); animation: pb-sheet-in .24s cubic-bezier(.32,.72,.35,1); will-change: transform; }
+@keyframes pb-sheet-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.pb-sheet-grab { width: 38px; height: 5px; border-radius: 3px; background: var(--pb-border-strong); margin: 2px auto 10px; cursor: grab; touch-action: none; }
+.pb-sheet-title { font-size: 15px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 7px; cursor: grab; touch-action: none; user-select: none; }
+.pb-dirty-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pb-red); flex-shrink: 0; animation: pb-fade-in .15s ease; }
+.pb-field { display: block; margin-bottom: 11px; }
+.pb-field > span { display: block; color: var(--pb-muted); margin-bottom: 4px; font-size: 12px; }
+.pb-field input, .pb-field textarea { width: 100%; padding: 8px 11px; border: 1px solid var(--pb-border-strong); border-radius: 9px; font-size: 13px; background: var(--pb-surface); color: inherit; outline: none; resize: vertical; }
+.pb-field input:focus, .pb-field textarea:focus { border-color: var(--pb-accent); box-shadow: 0 0 0 3px var(--pb-accent-soft); }
+.pb-dropdown { position: relative; }
+.pb-select { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 11px; border: 1px solid var(--pb-border-strong); border-radius: 9px; background: var(--pb-surface); color: inherit; font-size: 13px; cursor: pointer; text-align: left; transition: border-color .13s; }
+.pb-select:hover { border-color: var(--pb-accent); }
+.pb-select-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-select .pb-icon-svg { color: var(--pb-faint); }
+.pb-preview-edit { width: 100%; padding: 12px; border: 1px solid var(--pb-border); border-radius: 11px; background: var(--pb-bg); color: inherit; line-height: 1.6; font-size: 13px; resize: vertical; outline: none; }
+.pb-preview-edit:focus { border-color: var(--pb-accent); box-shadow: 0 0 0 3px var(--pb-accent-soft); }
+.pb-save-modes { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 11px; animation: pb-fade-in .18s ease; }
+.pb-save-modes[hidden] { display: none; }
+.pb-save-option { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--pb-border-strong); border-radius: 999px; cursor: pointer; font-size: 12px; transition: background .13s, border-color .13s, color .13s; }
+.pb-save-option input { accent-color: var(--pb-accent); margin: 0; }
+.pb-save-option.is-checked { background: var(--pb-accent); border-color: var(--pb-accent); color: #fff; }
+.pb-save-option.is-checked input { accent-color: #fff; }
+.pb-note { color: var(--pb-faint); font-size: 12px; margin: 4px 0 10px; }
+.pb-polish-row { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 11px; }
+.pb-polish-row .pb-note { margin: 3px 0 0; flex: 1; }
+.pb-form-error { color: var(--pb-red); background: #fdebec; border-radius: 9px; padding: 8px 11px; font-size: 12px; margin-bottom: 10px; }
+.pb-form-error[hidden] { display: none; }
+.pb-var-preview-label { color: var(--pb-muted); font-size: 12px; margin: 10px 0 4px; }
+.pb-var-preview { white-space: pre-wrap; word-break: break-word; background: var(--pb-bg); border-radius: 9px; padding: 10px 12px; line-height: 1.6; max-height: 180px; overflow-y: auto; font-size: 13px; }
+.pb-var-unfilled { background: var(--pb-yellow-bg); color: var(--pb-yellow-text); border-radius: 4px; padding: 0 2px; }
+.pb-sheet-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 13px; flex-wrap: wrap; }
+.pb-deleted-row { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--pb-border); }
+.pb-deleted-main { flex: 1; min-width: 0; }
+.pb-deleted-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-deleted-meta { color: var(--pb-faint); font-size: 11px; margin-top: 2px; }
+.pb-setting-section { font-size: 12px; font-weight: 600; color: var(--pb-muted); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 8px; }
+.pb-segmented { display: flex; background: var(--pb-surface-2); border-radius: 9px; padding: 2px; gap: 2px; }
+.pb-segment { flex: 1; border: 0; background: none; padding: 6px 0; border-radius: 7px; cursor: pointer; font-size: 13px; color: inherit; transition: background .15s, box-shadow .15s; }
+.pb-segment.is-active { background: var(--pb-surface); box-shadow: 0 1px 4px rgba(0,0,0,.14); font-weight: 600; }
+.pb-setting-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--pb-border); }
+.pb-setting-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-setting-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 4px; }
+.pb-switch { width: 46px; height: 28px; border: 0; border-radius: 999px; background: var(--pb-border-strong); cursor: pointer; position: relative; transition: background .2s; flex-shrink: 0; padding: 0; }
+.pb-switch.is-on { background: #34c759; }
+.pb-switch-knob { position: absolute; top: 2px; left: 2px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); transition: transform .2s cubic-bezier(.32,.72,.35,1); }
+.pb-switch.is-on .pb-switch-knob { transform: translateX(18px); }
+.pb-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--pb-surface); border-top: 1px solid var(--pb-border); }
+.pb-toast { flex: 1; color: #424245; min-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pb-toast.error { color: var(--pb-red); }
+.pb-menu { position: fixed; z-index: 2147483647; min-width: 176px; max-height: 70vh; overflow-y: auto; padding: 5px; background: var(--pb-menu-bg, rgba(255,255,255,.92));
+  backdrop-filter: blur(18px) saturate(1.6); -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  border: 1px solid rgba(0,0,0,.08); border-radius: 12px; box-shadow: 0 10px 32px rgba(0,0,0,.24);
+  color: #1d1d1f; font-size: 13px; animation: pb-menu-in .16s cubic-bezier(.32,.72,.35,1); transform-origin: 0 0; }
+@keyframes pb-menu-in { from { opacity: 0; transform: scale(.94) translateY(-3px); } to { opacity: 1; transform: none; } }
+.pb-menu[hidden] { display: none; }
+.pb-menu-item { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; border: 0; background: none; cursor: pointer;
+  padding: 7px 10px; border-radius: 7px; font-size: 13px; color: inherit; white-space: nowrap; }
+.pb-menu-item:hover { background: #0071e3; color: #fff; }
+.pb-menu-item.danger { color: #d70015; }
+.pb-menu-item.danger:hover { background: #d70015; color: #fff; }
+.pb-menu-check { width: 15px; display: inline-flex; justify-content: center; flex-shrink: 0; }
+.pb-dropdown-label { overflow: hidden; text-overflow: ellipsis; }
+.pb-menu-sep { height: 1px; background: rgba(0,0,0,.1); margin: 4px 8px; }
+.pb-card, .pb-chip, .pb-cat, .pb-link { -webkit-touch-callout: none; }
 @media (prefers-color-scheme: dark) {
-  .pb-root { background: #1c1c1e; color: #f5f5f7; }
-  .pb-head, .pb-foot, .pb-card, .pb-sheet { background: #2c2c2e; border-color: #38383a; }
-  .pb-rail { border-color: #38383a; }
-  .pb-cat:hover { background: #38383a; }
-  .pb-search, .pb-btn, .pb-chip, .pb-tag, .pb-field input, .pb-field select, .pb-field textarea { background: #1c1c1e; border-color: #48484a; color: #f5f5f7; }
-  .pb-btn:hover { background: #38383a; }
-  .pb-badge { background: #38383a; color: #aeaeb2; }
+  .pb-root {
+    --pb-bg: #1c1c1e; --pb-surface: #2c2c2e; --pb-surface-2: #38383a; --pb-text: #f5f5f7;
+    --pb-muted: #aeaeb2; --pb-faint: #8e8e93; --pb-border: #38383a; --pb-border-strong: #48484a;
+    --pb-accent-soft: #123a5e; --pb-yellow-bg: #4a3d00; --pb-yellow-text: #ffd60a;
+    --pb-card-shadow: 0 1px 3px rgba(0,0,0,.35);
+  }
   .pb-card-body, .pb-toast { color: #d1d1d6; }
-  .pb-preview, .pb-var-preview { background: #1c1c1e; }
-  .pb-var-unfilled { background: #4a3d00; color: #ffd60a; }
+  .pb-form-error { background: #4a1518; }
+  .pb-btn.danger { border-color: #6e2a30; }
+  .pb-menu { --pb-menu-bg: rgba(44,44,46,.94); background: rgba(44,44,46,.94); border-color: rgba(255,255,255,.13); color: #f5f5f7; }
+  .pb-menu-sep { background: rgba(255,255,255,.14); }
+  .pb-segment.is-active { background: #636366; }
+}
+@media (max-width: 560px) {
+  .pb-logo { display: none; }
+  .pb-search { min-width: 56px; }
+  .pb-btn { padding: 6px 9px; }
+  .pb-rail { width: 118px; }
+  .pb-foot .pb-btn { padding: 6px 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pb-root, .pb-sheet, .pb-menu, .pb-batch-bar, .pb-save-modes { animation: none; }
+  .pb-card, .pb-cat-expand, .pb-switch-knob { transition: none; }
 }
 `;
 
@@ -115,7 +281,18 @@ type Sheet =
   | { kind: "list" }
   | { kind: "preview"; cardId: string }
   | { kind: "vars"; cardId: string; mode: "replace" | "append" }
-  | { kind: "editor"; cardId: string | null };
+  | {
+      kind: "editor";
+      cardId: string | null;
+      prefill?: { title?: string; prompt?: string; categoryId?: string };
+      /** 另存为新卡保存后直接填入 */
+      afterInsertMode?: "replace" | "append";
+    }
+  | { kind: "category-editor"; catId: string | null; parentId?: string }
+  | { kind: "move"; cardId: string }
+  | { kind: "batch-move" }
+  | { kind: "recent-deleted" }
+  | { kind: "settings" };
 
 export interface Panel {
   element: HTMLElement;
@@ -129,6 +306,41 @@ export function createPanel(
   host: PanelHost,
   varMemoryStorage: VarMemoryStorage,
 ): Panel {
+  // prefs/backups 需要 StorageLike（含 removeItem），变量记忆存储只声明了读写
+  const prefsStorage = {
+    getItem: (k: string) => varMemoryStorage.getItem(k),
+    setItem: (k: string, v: string) => varMemoryStorage.setItem(k, v),
+    removeItem: (k: string) => (varMemoryStorage as any).removeItem?.(k),
+  };
+  const ui: any = loadUI(prefsStorage);
+  // 月度备份快照（与 DSH 一致）：每月首次打开面板自动保存一份，失败静默
+  try {
+    if (!hasSnapshotForMonth(loadSnapshots(prefsStorage))) {
+      saveSnapshot(prefsStorage, {
+        md: exportExtMarkdown(store.state),
+        json: exportExtJson(store.state),
+      });
+    }
+  } catch {
+    /* 快照失败不阻断面板 */
+  }
+  let locale: PanelLocale = resolveLocale(
+    ui.locale,
+    typeof document !== "undefined" ? document.documentElement?.lang : undefined,
+    typeof navigator !== "undefined" ? navigator.language : undefined,
+  );
+  const t = () => panelT(locale);
+  const savePrefs = () => saveUI(prefsStorage, ui);
+  /** 主操作文案跟随语言（宿主只给中文「填入/复制」） */
+  const insertLabel = () =>
+    locale === "en"
+      ? host.insertLabel === "复制"
+        ? "Copy"
+        : host.insertLabel === "填入"
+          ? "Insert"
+          : host.insertLabel
+      : host.insertLabel;
+
   const rootEl = document.createElement("div");
   rootEl.setAttribute("data-promptbox-root", "1");
   const shadow = rootEl.attachShadow({ mode: "open" });
@@ -136,9 +348,11 @@ export function createPanel(
   <div class="pb-root">
     <div class="pb-head">
       <span class="pb-logo">💡 PromptBox</span>
-      <input class="pb-search" type="search" placeholder="搜索标题 / 正文 / 标签">
-      <button class="pb-btn" data-action="new">＋ 新建</button>
-      <button class="pb-btn" data-action="close" title="关闭">✕</button>
+      <input class="pb-search" type="search">
+      <button class="pb-btn" data-action="batch-toggle-mode"></button>
+      <button class="pb-btn" data-action="new"></button>
+      <button class="pb-icon-btn" data-action="settings">${iconSvg("gear", 17)}</button>
+      <button class="pb-icon-btn" data-action="close">✕</button>
     </div>
     <div class="pb-quick-slot"></div>
     <div class="pb-main">
@@ -147,12 +361,14 @@ export function createPanel(
     </div>
     <div class="pb-foot">
       <span class="pb-toast"></span>
-      <button class="pb-btn" data-action="import">导入</button>
-      <button class="pb-btn" data-action="export-md">导出 MD</button>
-      <button class="pb-btn" data-action="export-json">导出 JSON</button>
+      <button class="pb-btn" data-action="import"></button>
+      <button class="pb-btn" data-action="export-md"></button>
+      <button class="pb-btn" data-action="export-json"></button>
       <input type="file" class="pb-file" accept=".md,.markdown,.json,.txt" hidden>
+      <input type="file" class="pb-bookmarks-file" accept=".html,.htm" hidden>
     </div>
-  </div>`;
+  </div>
+  <div class="pb-menu" role="menu" hidden></div>`;
 
   const searchInput = shadow.querySelector(".pb-search") as HTMLInputElement;
   const quickSlot = shadow.querySelector(".pb-quick-slot") as HTMLElement;
@@ -160,15 +376,22 @@ export function createPanel(
   const body = shadow.querySelector(".pb-body") as HTMLElement;
   const toastEl = shadow.querySelector(".pb-toast") as HTMLElement;
   const fileInput = shadow.querySelector(".pb-file") as HTMLInputElement;
+  const bookmarksFileInput = shadow.querySelector(".pb-bookmarks-file") as HTMLInputElement;
+  const menuEl = shadow.querySelector(".pb-menu") as HTMLElement;
 
   let categoryId = "cat_quick";
   let query = "";
-  let tag = "";
+  const selectedTags = new Set<string>();
+  /** undefined=卡片分类视图；null=收藏夹根；string=收藏夹文件夹 */
+  let bookmarkFolderId: string | null | undefined = undefined;
+  let batchMode = false;
+  const batchSelected = new Set<string>();
   let sheet: Sheet = { kind: "list" };
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   const toast = (message: string, isError = false) => {
     toastEl.textContent = message;
+    toastEl.title = message;
     toastEl.classList.toggle("error", isError);
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
@@ -176,15 +399,350 @@ export function createPanel(
     }, 4000);
   };
 
+  /** 头部/底部静态文案跟随语言 */
+  function syncChrome(): void {
+    const tr = t();
+    searchInput.placeholder = tr("searchPlaceholder");
+    const setText = (action: string, text: string) => {
+      const el = shadow.querySelector(`[data-action="${action}"]`);
+      if (el) el.textContent = text;
+    };
+    setText("new", tr("newCard"));
+    setText("import", tr("import"));
+    setText("export-md", tr("exportMd"));
+    setText("export-json", tr("exportJson"));
+    const batchBtn = shadow.querySelector('[data-action="batch-toggle-mode"]') as HTMLElement;
+    batchBtn.textContent = batchMode ? tr("batchDone") : tr("batchMode");
+    batchBtn.classList.toggle("is-active", batchMode);
+    const settingsBtn = shadow.querySelector('[data-action="settings"]') as HTMLElement;
+    settingsBtn.title = tr("settings");
+    settingsBtn.setAttribute("aria-label", tr("settings"));
+    const closeBtn = shadow.querySelector('[data-action="close"]') as HTMLElement;
+    closeBtn.title = tr("close");
+    closeBtn.setAttribute("aria-label", tr("close"));
+  }
+
   const cardById = (id: string) => store.state.cards.find((c: any) => c.id === id && !c.deletedAt);
+  const promptOf = (card: any) => localizedCardPrompt(card, locale, store.state.cards);
+  const titleOf = (card: any) => cardTitle(card, locale, store.state.cards);
+
+  // ---- 浮层菜单（右键/长按/自定义下拉共用）：定位钳制不越界，点外部/Esc 关闭 ----
+  type MenuContext =
+    | { kind: "card"; cardId: string }
+    | { kind: "category"; categoryId: string }
+    | { kind: "link"; linkId: string }
+    | { kind: "folder"; folderId: string }
+    | { kind: "dropdown"; select: HTMLSelectElement; label: HTMLElement | null };
+  let menuContext: MenuContext | null = null;
+  let menuOpenedAt = 0;
+  let suppressClickUntil = 0;
+
+  function closeMenu(): void {
+    menuEl.hidden = true;
+    menuContext = null;
+    shadow.querySelectorAll('[data-action="dropdown"]').forEach((el) =>
+      el.setAttribute("aria-expanded", "false"),
+    );
+  }
+
+  function openMenuHtml(html: string, x: number, y: number, minWidth = 0): void {
+    if (!html) return;
+    menuEl.innerHTML = html;
+    menuEl.style.minWidth = minWidth ? `${minWidth}px` : "";
+    menuEl.hidden = false;
+    // 重启动画（连续打开不同菜单时也有弹出动效）
+    menuEl.style.animation = "none";
+    void menuEl.offsetWidth;
+    menuEl.style.animation = "";
+    const rect = menuEl.getBoundingClientRect();
+    const placed = clampMenuPosition(
+      x, y,
+      rect.width || 180, rect.height || 160,
+      window.innerWidth, window.innerHeight,
+    );
+    menuEl.style.left = `${placed.left}px`;
+    menuEl.style.top = `${placed.top}px`;
+    menuOpenedAt = Date.now();
+  }
+
+  function openMenu(items: ContextMenuItem[], x: number, y: number): void {
+    if (!items.length) return;
+    openMenuHtml(contextMenuHtml(items), x, y);
+  }
+
+  function isFavorited(card: any): boolean {
+    if (card.categoryId === "cat_quick") return true;
+    return store.state.cards.some(
+      (c: any) => !c.deletedAt && c.categoryId === "cat_quick" && c.sourceCardId === card.id,
+    );
+  }
+
+  function toggleFavorite(card: any): void {
+    try {
+      if (card.categoryId === "cat_quick") {
+        store.removeCard(card.id);
+        toast(t()("toastFavRemoved"));
+      } else if (isFavorited(card)) {
+        store.unfavoriteCard(card.id);
+        toast(t()("toastFavRemoved"));
+      } else {
+        store.favoriteCard(card.id);
+        toast(t()("toastFavAdded"));
+      }
+    } catch {
+      toast(t()("toastFavFailed"), true);
+    }
+    render();
+  }
+
+  function deleteCard(card: any): void {
+    if (!window.confirm(t()("confirmDeleteCard", { title: titleOf(card) }))) {
+      render(); // 滑动露出态复位
+      return;
+    }
+    store.removeCard(card.id);
+    batchSelected.delete(card.id);
+    sheet = { kind: "list" };
+    render();
+    toast(t()("toastDeleted"));
+  }
+
+  async function copyText(text: string, okMessage: string): Promise<void> {
+    const copied = await copyTextToClipboard(text, document).catch(() => false);
+    toast(copied ? okMessage : t()("toastCopyFailed"), !copied);
+  }
+
+  function openCardMenu(card: any, x: number, y: number): void {
+    const tr = t();
+    menuContext = { kind: "card", cardId: card.id };
+    openMenu(
+      [
+        { id: "preview", label: tr("menuPreview") },
+        { id: "edit", label: tr("menuEdit") },
+        { id: "copy", label: tr("menuCopyBody") },
+        { id: "duplicate", label: tr("menuDuplicate") },
+        { id: "move", label: tr("menuMoveTo") },
+        { id: "favorite", label: isFavorited(card) ? tr("unfavorite") : tr("favorite") },
+        { id: "pin", label: card.pinned ? tr("menuUnpin") : tr("menuPin") },
+        { id: "sep", label: "", separator: true },
+        { id: "delete", label: tr("menuDelete"), danger: true },
+      ],
+      x, y,
+    );
+  }
+
+  function openCategoryMenu(cat: any, x: number, y: number): boolean {
+    const tr = t();
+    const url = safeCategoryUrl(cat);
+    const items: ContextMenuItem[] = [];
+    if (url) {
+      items.push(
+        { id: "open-link", label: tr("menuOpenLink") },
+        { id: "copy-url", label: tr("menuCopyUrl") },
+        { id: "sep-link", label: "", separator: true },
+      );
+    }
+    items.push({ id: "new-category", label: tr("newCategory") });
+    if (!cat.builtin || cat.builtin === "primary") {
+      items.push({ id: "new-sub", label: tr("menuNewSubCategory") });
+    }
+    if (cat.builtin !== "quick" && cat.builtin !== "all" && cat.builtin !== "import") {
+      items.push({ id: "edit-category", label: tr("menuEditCategory") });
+    }
+    if (categoryDeletable(cat)) {
+      items.push(
+        { id: "sep-del", label: "", separator: true },
+        { id: "delete-category", label: tr("menuDeleteCategory"), danger: true },
+      );
+    }
+    menuContext = { kind: "category", categoryId: cat.id };
+    openMenu(items, x, y);
+    return true;
+  }
+
+  function openLinkMenu(link: any, x: number, y: number): void {
+    const tr = t();
+    menuContext = { kind: "link", linkId: link.id };
+    openMenu(
+      [
+        { id: "open-link", label: tr("menuOpenLink") },
+        { id: "copy-url", label: tr("menuCopyUrl") },
+        { id: "rename-link", label: tr("menuRenameLink") },
+        { id: "sep", label: "", separator: true },
+        { id: "delete-link", label: tr("menuDeleteLink"), danger: true },
+      ],
+      x, y,
+    );
+  }
+
+  function openFolderMenu(folder: any, x: number, y: number): void {
+    menuContext = { kind: "folder", folderId: folder.id };
+    openMenu([{ id: "delete-folder", label: t()("menuDeleteFolder"), danger: true }], x, y);
+  }
+
+  function deleteCategoryFlow(cat: any): void {
+    const tr = t();
+    const name = cat.name;
+    const confirmText =
+      cat.builtin === "primary"
+        ? tr("confirmDeletePresetCategory", { name })
+        : tr("confirmDeleteCategory", { name });
+    if (!window.confirm(confirmText)) return;
+    try {
+      if (cat.builtin === "primary") store.removePresetCategory(cat.id);
+      else store.removeCategory(cat.id);
+    } catch (e: any) {
+      toast(categoryErrorText(String(e?.message || e), locale), true);
+      return;
+    }
+    if (categoryId === cat.id) categoryId = "cat_all";
+    sheet = { kind: "list" };
+    render();
+    toast(tr("toastCategoryDeleted"));
+  }
+
+  function handleMenuAction(action: string): void {
+    const ctx = menuContext;
+    closeMenu();
+    if (!ctx) return;
+    const tr = t();
+    if (ctx.kind === "category") {
+      const cat = store.state.categories.find((c: any) => c.id === ctx.categoryId);
+      if (!cat) return;
+      const url = safeCategoryUrl(cat);
+      switch (action) {
+        case "open-link":
+          if (url) window.open(url, "_blank", "noopener,noreferrer");
+          break;
+        case "copy-url":
+          if (url) void copyText(url, tr("toastCopiedUrl"));
+          break;
+        case "new-category":
+          sheet = { kind: "category-editor", catId: null };
+          render();
+          break;
+        case "new-sub":
+          sheet = { kind: "category-editor", catId: null, parentId: cat.id };
+          render();
+          break;
+        case "edit-category":
+          sheet = { kind: "category-editor", catId: cat.id };
+          render();
+          break;
+        case "delete-category":
+          deleteCategoryFlow(cat);
+          break;
+      }
+      return;
+    }
+    if (ctx.kind === "link") {
+      const link = (store.state.links || []).find((l: any) => l.id === ctx.linkId);
+      if (!link) return;
+      switch (action) {
+        case "open-link":
+          window.open(link.url, "_blank", "noopener,noreferrer");
+          break;
+        case "copy-url":
+          void copyText(link.url, tr("toastCopiedUrl"));
+          break;
+        case "rename-link": {
+          const name = window.prompt(tr("renameLinkPrompt"), link.title);
+          if (name === null) return;
+          try {
+            store.renameLink(link.id, name);
+            render();
+            toast(tr("toastLinkRenamed"));
+          } catch (e: any) {
+            toast(categoryErrorText(String(e?.message || e), locale), true);
+          }
+          break;
+        }
+        case "delete-link":
+          store.removeLink(link.id);
+          render();
+          toast(tr("toastLinkDeleted"));
+          break;
+      }
+      return;
+    }
+    if (ctx.kind === "folder") {
+      const folder = store.state.categories.find((c: any) => c.id === ctx.folderId);
+      if (!folder || action !== "delete-folder") return;
+      const count = folderLinkCount(store.state, folder.id);
+      if (!window.confirm(tr("confirmDeleteFolder", { name: folder.name, count }))) return;
+      try {
+        const result = store.removeBookmarkFolder(folder.id);
+        if (bookmarkFolderId === folder.id) bookmarkFolderId = null;
+        render();
+        toast(tr("toastFolderDeleted", { folders: result.folders, links: result.links }));
+      } catch (e: any) {
+        toast(categoryErrorText(String(e?.message || e), locale), true);
+      }
+      return;
+    }
+    if (ctx.kind !== "card") return;
+    const card = cardById(ctx.cardId);
+    if (!card) return;
+    switch (action) {
+      case "preview":
+        sheet = { kind: "preview", cardId: card.id };
+        render();
+        break;
+      case "edit":
+        sheet = { kind: "editor", cardId: card.id };
+        render();
+        break;
+      case "copy":
+        void copyText(promptOf(card), tr("toastCopiedBody"));
+        break;
+      case "duplicate": {
+        const copy = store.duplicateCard(card.id, locale === "en" ? "Copy" : "副本");
+        render();
+        if (copy) toast(tr("toastDuplicated"));
+        break;
+      }
+      case "move":
+        sheet = { kind: "move", cardId: card.id };
+        render();
+        break;
+      case "favorite":
+        toggleFavorite(card);
+        break;
+      case "pin":
+        // 与 DSH 一致：直接翻 pinned 后 save，不经 updateCard（不标 userModified）
+        card.pinned = !card.pinned;
+        store.save();
+        render();
+        toast(card.pinned ? tr("toastPinned") : tr("toastUnpinned"));
+        break;
+      case "delete":
+        deleteCard(card);
+        break;
+    }
+  }
 
   function render(): void {
     const state: any = store.state;
-    quickSlot.innerHTML = quickStripHtml(state);
-    rail.innerHTML = categoryRailHtml(state, categoryId);
+    syncChrome();
+    quickSlot.innerHTML = quickStripHtml(state, { locale });
+    rail.innerHTML = categoryRailHtml(state, categoryId, {
+      locale,
+      collapsedIds: ui.collapsedCategoryIds || [],
+      bookmarksHidden: Boolean(ui.bookmarksHidden),
+      bookmarksCollapsed: Boolean(ui.bookmarksCollapsed),
+      bookmarkFolderId,
+      deletedActive: sheet.kind === "recent-deleted",
+    });
     if (sheet.kind === "preview") {
       const card = cardById(sheet.cardId);
-      body.innerHTML = card ? previewHtml(state, card, host.insertLabel) : "";
+      if (!card) {
+        sheet = { kind: "list" };
+        return render();
+      }
+      body.innerHTML = previewHtml(state, card, insertLabel(), {
+        locale,
+        lastInsertMode: ui.lastPreviewInsertMode === "append" ? "append" : "replace",
+      });
       return;
     }
     if (sheet.kind === "vars") {
@@ -193,28 +751,93 @@ export function createPanel(
         sheet = { kind: "list" };
         return render();
       }
-      const prompt = cardPromptText(card, state.cards);
+      const prompt = promptOf(card);
       body.innerHTML = variableFormHtml(
         card,
         promptableVariables(prompt),
         loadVarMemory(varMemoryStorage, card.id),
         prompt,
+        { locale, insertLabel: insertLabel(), title: titleOf(card) },
       );
       return;
     }
     if (sheet.kind === "editor") {
-      body.innerHTML = editorHtml(state, sheet.cardId ? cardById(sheet.cardId) : null);
+      body.innerHTML = editorHtml(state, sheet.cardId ? cardById(sheet.cardId) : null, {
+        locale,
+        prefill: sheet.prefill,
+      });
       return;
     }
-    const cards = visibleCards(state, { categoryId, query, tag });
+    if (sheet.kind === "category-editor") {
+      const catId = sheet.catId;
+      const cat = catId ? state.categories.find((c: any) => c.id === catId) : null;
+      body.innerHTML = categoryEditorHtml(state, cat, { locale, parentId: sheet.parentId });
+      return;
+    }
+    if (sheet.kind === "move") {
+      const card = cardById(sheet.cardId);
+      body.innerHTML = categoryPickerHtml(state, {
+        locale,
+        title: t()("moveCardTitle"),
+        confirmAction: "move-confirm",
+        cardId: sheet.cardId,
+        currentCategoryId: card?.categoryId,
+      });
+      return;
+    }
+    if (sheet.kind === "batch-move") {
+      body.innerHTML = categoryPickerHtml(state, {
+        locale,
+        title: t()("batchMoveTitle"),
+        confirmAction: "batch-move-confirm",
+      });
+      return;
+    }
+    if (sheet.kind === "recent-deleted") {
+      body.innerHTML = recentDeletedHtml(state, { locale });
+      return;
+    }
+    if (sheet.kind === "settings") {
+      body.innerHTML = settingsHtml({
+        locale,
+        bookmarksHidden: Boolean(ui.bookmarksHidden),
+        snapshots: loadSnapshots(prefsStorage).map((s) => ({ id: s.id, at: s.at })),
+      });
+      return;
+    }
+    // 列表：下拉刷新指示 + 批量栏 + 标签 chips + 卡片（搜索时链接同出带 🔗）
+    const pull = `<div class="pb-pull" data-pull-indicator>${iconSvg("chevronDown", 18)}</div>`;
+    if (bookmarkFolderId !== undefined && !query.trim()) {
+      body.innerHTML = pull + linkListHtml(linksForBookmarkView(state, bookmarkFolderId), { locale });
+      return;
+    }
+    const cards = visibleCards(state, {
+      categoryId,
+      query,
+      tag: "",
+      tags: [...selectedTags],
+    });
     const favoriteIds = new Set<string>(
       state.cards
         .filter((c: any) => !c.deletedAt && c.categoryId === "cat_quick" && c.sourceCardId)
         .map((c: any) => c.sourceCardId as string),
     );
+    const matchedLinks =
+      query.trim() && !ui.bookmarksHidden ? searchLinks(state.links || [], query) : [];
     body.innerHTML =
-      tagChipsHtml(allTags(state).slice(0, 24), tag) +
-      cardListHtml(state, cards, { insertLabel: host.insertLabel, favoriteIds });
+      pull +
+      (batchMode ? batchBarHtml(batchSelected.size, { locale }) : "") +
+      tagChipsHtml(allTags(state).slice(0, 24), selectedTags, { locale }) +
+      (cards.length || !matchedLinks.length
+        ? cardListHtml(state, cards, {
+            insertLabel: insertLabel(),
+            favoriteIds,
+            locale,
+            batchMode,
+            selectedIds: batchSelected,
+          })
+        : "") +
+      (matchedLinks.length ? linkListHtml(matchedLinks, { locale, search: true }) : "");
   }
 
   async function doInsert(card: any, text: string, mode: "replace" | "append"): Promise<void> {
@@ -234,13 +857,51 @@ export function createPanel(
 
   /** 选中卡片：需要变量填充时先开表单，否则直接填入（系统宏始终自动替换） */
   function selectCard(card: any, mode: "replace" | "append"): void {
-    const prompt = cardPromptText(card, store.state.cards);
+    const prompt = promptOf(card);
     if (shouldPromptVars({ manualVars: card.manualVars, prompt }) && promptableVariables(prompt).length) {
       sheet = { kind: "vars", cardId: card.id, mode };
       render();
       return;
     }
     void doInsert(card, applySystemMacros(prompt), mode);
+  }
+
+  /**
+   * 预览底部追加/替换：不弹变量填写、原文占位填入（仅系统宏替换）。
+   * 正文改动按三选一处置：本次有效不存 / 覆盖保存后填入 / 另存跳编辑器保存后填入。
+   */
+  function previewInsert(card: any, mode: "replace" | "append"): void {
+    ui.lastPreviewInsertMode = mode;
+    savePrefs();
+    const draft = (shadow.querySelector("#pb-preview-text") as HTMLTextAreaElement)?.value ?? promptOf(card);
+    const dirty = draft !== promptOf(card);
+    const selected = (
+      shadow.querySelector('input[name="pb-preview-save"]:checked') as HTMLInputElement | null
+    )?.value as "once" | "overwrite" | "saveAs" | undefined;
+    const action = resolvePreviewSaveMode(dirty, selected);
+    if (action === "saveAs") {
+      sheet = {
+        kind: "editor",
+        cardId: null,
+        prefill: { title: titleOf(card), prompt: draft, categoryId: card.categoryId },
+        afterInsertMode: mode,
+      };
+      render();
+      return;
+    }
+    if (action === "overwrite") {
+      try {
+        if (locale === "en" && hasLocalizedContent(card)) {
+          store.updateCard(card.id, { promptEn: draft });
+        } else {
+          store.updateCard(card.id, { prompt: draft, promptEn: null });
+        }
+      } catch {
+        toast(t()("toastSaveFailed"), true);
+        return;
+      }
+    }
+    void doInsert(card, applySystemMacros(draft), mode);
   }
 
   function download(filename: string, text: string, type: string): void {
@@ -255,52 +916,411 @@ export function createPanel(
   }
 
   async function handleImport(file: File): Promise<void> {
+    const tr = t();
     try {
       const text = await file.text();
       const parsed = parseImportFile(text);
       if (!parsed.ok) {
-        toast("导入失败：文件格式无法识别，未改动现有数据", true);
+        toast(tr("toastImportFailed"), true);
         return;
       }
-      const replace = window.confirm(
-        `解析到 ${parsed.data.cards.length} 张卡片。\n确定 = 合并导入（按 id 去重）；取消后可选择覆盖导入。`,
-      );
+      const merge = window.confirm(tr("confirmImportMerge", { count: parsed.data.cards.length }));
       let mode: "merge" | "replace" = "merge";
-      if (!replace) {
-        if (!window.confirm("改为覆盖导入？将清空现有用户卡片（预置卡保留）。取消则放弃导入。")) return;
+      if (!merge) {
+        if (!window.confirm(tr("confirmImportReplace"))) return;
         mode = "replace";
       }
       const result = importIntoStore(store, parsed.data, mode);
       sheet = { kind: "list" };
       render();
-      toast(`导入完成：新增 ${result.added} 张，跳过 ${result.skipped.length} 张`);
+      toast(tr("toastImportDone", { added: result.added, skipped: result.skipped.length }));
     } catch {
-      toast("导入失败，未改动现有数据", true);
+      toast(tr("toastImportFailedGeneric"), true);
+    }
+  }
+
+  async function handleBookmarksImport(file: File): Promise<void> {
+    const tr = t();
+    try {
+      const parsed = parseBookmarksHtml(await file.text());
+      const state: any = store.state;
+      const existingUrls = new Set<string>((state.links || []).map((l: any) => l.url));
+      const folderPaths = new Set<string>();
+      for (const cat of state.categories) {
+        if (cat.kind !== "bookmark-folder") continue;
+        const names = [cat.name];
+        let cur = cat;
+        const seen = new Set([cat.id]);
+        while (cur.parentId && !seen.has(cur.parentId)) {
+          const parent = state.categories.find((c: any) => c.id === cur.parentId);
+          if (!parent) break;
+          names.unshift(parent.name);
+          seen.add(parent.id);
+          cur = parent;
+        }
+        folderPaths.add(names.join("\u0001"));
+      }
+      const plan = planBookmarkImport(parsed, existingUrls, folderPaths);
+      const ok = window.confirm(
+        tr("confirmBookmarksImport", {
+          folders: plan.folderCount,
+          links: plan.linkCount,
+          skipped: plan.skippedCount,
+          dup: plan.duplicateCount,
+          invalid: plan.invalidCount,
+        }),
+      );
+      if (!ok) return;
+      const result = store.importBookmarks(parsed);
+      ui.bookmarksHidden = false;
+      ui.bookmarksCollapsed = false;
+      savePrefs();
+      bookmarkFolderId = null;
+      sheet = { kind: "list" };
+      render();
+      toast(
+        tr("toastBookmarksImported", {
+          folders: result.foldersCreated,
+          links: result.linksAdded,
+          skipped: result.skipped,
+        }),
+      );
+    } catch {
+      toast(tr("toastBookmarksFailed"), true);
+    }
+  }
+
+  function toggleCollapsed(id: string): void {
+    const set = new Set<string>(ui.collapsedCategoryIds || []);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    ui.collapsedCategoryIds = [...set];
+    savePrefs();
+    render();
+  }
+
+  function saveEditor(id: string, card: any): void {
+    const tr = t();
+    const title = (shadow.querySelector("#pb-edit-title") as HTMLInputElement)?.value.trim();
+    if (!title) {
+      toast(tr("toastTitleRequired"), true);
+      return;
+    }
+    const category = (shadow.querySelector("#pb-edit-category") as HTMLSelectElement)?.value;
+    const tags = ((shadow.querySelector("#pb-edit-tags") as HTMLInputElement)?.value || "")
+      .split(/[,，]/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const prompt = (shadow.querySelector("#pb-edit-prompt") as HTMLTextAreaElement)?.value || "";
+    const manualRaw = (shadow.querySelector("#pb-edit-manual") as HTMLSelectElement)?.value;
+    const manualVars = manualRaw === "true" ? true : manualRaw === "false" ? false : undefined;
+    const afterInsertMode = sheet.kind === "editor" ? sheet.afterInsertMode : undefined;
+    try {
+      if (id && card) {
+        if (locale === "en" && hasLocalizedContent(card)) {
+          // 英文界面编辑预置卡只改英文对应，中文原文保留
+          store.updateCard(id, {
+            titleEn: title,
+            promptEn: prompt,
+            tagsEn: tags,
+            categoryId: category,
+            manualVars: manualVars === undefined ? null : manualVars,
+          });
+        } else {
+          store.updateCard(id, {
+            title,
+            prompt,
+            titleEn: null,
+            promptEn: null,
+            tagsEn: null,
+            categoryId: category,
+            tags,
+            manualVars: manualVars === undefined ? null : manualVars,
+          });
+        }
+        toast(tr("toastSaved"));
+        sheet = { kind: "list" };
+        render();
+      } else {
+        const created = store.addCard({
+          title,
+          prompt,
+          categoryId: category,
+          tags,
+          manualVars,
+          locale,
+        });
+        toast(tr("toastCreated"));
+        if (afterInsertMode) {
+          // 预览另存：保存后直接按原追加/替换填入改后正文（先回列表，填入失败不重复建卡）
+          sheet = { kind: "list" };
+          render();
+          void doInsert(created, applySystemMacros(prompt), afterInsertMode);
+        } else {
+          sheet = { kind: "list" };
+          render();
+        }
+      }
+    } catch {
+      toast(tr("toastSaveFailed"), true);
+    }
+  }
+
+  function saveCategory(id: string): void {
+    const tr = t();
+    const name = (shadow.querySelector("#pb-cat-name") as HTMLInputElement)?.value.trim() || "";
+    const parentId = (shadow.querySelector("#pb-cat-parent") as HTMLSelectElement)?.value || "";
+    const url = (shadow.querySelector("#pb-cat-url") as HTMLInputElement)?.value.trim() || "";
+    const errorEl = shadow.querySelector("[data-cat-error]") as HTMLElement | null;
+    try {
+      if (id) {
+        const cat = store.state.categories.find((c: any) => c.id === id);
+        const patch: any = { name, url: url || null };
+        if (cat?.builtin !== "primary") patch.parentId = parentId || null;
+        store.updateCategory(id, patch);
+        toast(tr("toastCategorySaved"));
+      } else {
+        const cat = store.addCategory(name, undefined, {
+          parentId: parentId || undefined,
+          url: url || undefined,
+        });
+        categoryId = cat.id;
+        bookmarkFolderId = undefined;
+        toast(tr("toastCategoryCreated"));
+      }
+      sheet = { kind: "list" };
+      render();
+    } catch (e: any) {
+      const message = categoryErrorText(String(e?.message || e), locale);
+      if (errorEl) {
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+      }
+      toast(message, true);
     }
   }
 
   const onClick = (event: Event) => {
-    const target = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
+    if (Date.now() < suppressClickUntil) {
+      // 长按/滑动已处理：吞掉随后的 click，不误填入
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const targetEl = event.target as HTMLElement;
+    const dropdownValueEl = targetEl.closest<HTMLElement>("[data-dropdown-value]");
+    if (dropdownValueEl && menuContext?.kind === "dropdown") {
+      const { select, label } = menuContext;
+      const value = dropdownValueEl.dataset.dropdownValue || "";
+      closeMenu();
+      select.value = value;
+      const option = [...select.options].find((o) => o.value === value);
+      if (label && option) label.textContent = option.textContent;
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    const menuTarget = targetEl.closest<HTMLElement>("[data-menu-action]");
+    if (menuTarget) {
+      handleMenuAction(menuTarget.dataset.menuAction || "");
+      return;
+    }
+    const target = targetEl.closest<HTMLElement>("[data-action]");
+    if (!menuEl.hidden && target?.dataset.action !== "dropdown") closeMenu();
     if (!target) return;
     const action = target.dataset.action || "";
     const id = target.dataset.id || "";
     const card = id ? cardById(id) : undefined;
+    const tr = t();
     switch (action) {
       case "close":
         host.onClose?.();
         break;
+      case "dropdown": {
+        const wrap = target.closest(".pb-dropdown");
+        const select = wrap?.querySelector("select") as HTMLSelectElement | null;
+        if (!select) break;
+        if (menuContext?.kind === "dropdown" && menuContext.select === select && !menuEl.hidden) {
+          closeMenu();
+          break;
+        }
+        const options = [...select.options].map((o) => ({
+          value: o.value,
+          label: o.textContent || o.value,
+        }));
+        menuContext = {
+          kind: "dropdown",
+          select,
+          label: target.querySelector(".pb-select-label") as HTMLElement | null,
+        };
+        target.setAttribute("aria-expanded", "true");
+        const rect = target.getBoundingClientRect();
+        openMenuHtml(dropdownMenuHtml(options, select.value), rect.left, rect.bottom + 4, rect.width);
+        break;
+      }
+      case "settings":
+        sheet = { kind: "settings" };
+        render();
+        break;
+      case "set-locale": {
+        const next = target.dataset.locale === "en" ? "en" : "zh";
+        locale = next;
+        ui.locale = next;
+        savePrefs();
+        render();
+        break;
+      }
+      case "toggle-bookmarks-hidden":
+        ui.bookmarksHidden = !ui.bookmarksHidden;
+        if (ui.bookmarksHidden) bookmarkFolderId = undefined;
+        savePrefs();
+        render();
+        break;
       case "category":
         categoryId = id;
+        bookmarkFolderId = undefined;
         sheet = { kind: "list" };
         render();
+        break;
+      case "cat-toggle":
+      case "folder-toggle":
+        event.stopPropagation();
+        toggleCollapsed(id);
         break;
       case "cat-link":
         event.stopPropagation(); // 外链跳转不切换分类
         break;
-      case "tag":
-        tag = tag === target.dataset.tag ? "" : target.dataset.tag || "";
+      case "bookmarks-root":
+        bookmarkFolderId = null;
+        sheet = { kind: "list" };
         render();
         break;
+      case "bookmarks-toggle":
+        event.stopPropagation();
+        ui.bookmarksCollapsed = !ui.bookmarksCollapsed;
+        savePrefs();
+        render();
+        break;
+      case "bookmark-folder":
+        bookmarkFolderId = id;
+        sheet = { kind: "list" };
+        render();
+        break;
+      case "open-link": {
+        const url = target.dataset.url || "";
+        if (url) window.open(url, "_blank", "noopener,noreferrer");
+        break;
+      }
+      case "recent-deleted":
+        bookmarkFolderId = undefined;
+        sheet = { kind: "recent-deleted" };
+        render();
+        break;
+      case "new-category":
+        sheet = { kind: "category-editor", catId: null };
+        render();
+        break;
+      case "cat-save":
+        saveCategory(id);
+        break;
+      case "cat-delete": {
+        const cat = store.state.categories.find((c: any) => c.id === id);
+        if (cat) deleteCategoryFlow(cat);
+        break;
+      }
+      case "tag": {
+        const next = toggleTagSelection([...selectedTags], target.dataset.tag || "");
+        selectedTags.clear();
+        for (const tag of next) selectedTags.add(tag);
+        render();
+        break;
+      }
+      case "tags-clear":
+        selectedTags.clear();
+        render();
+        break;
+      case "batch-toggle-mode":
+        batchMode = !batchMode;
+        if (!batchMode) batchSelected.clear();
+        sheet = { kind: "list" };
+        render();
+        break;
+      case "batch-exit":
+        batchMode = false;
+        batchSelected.clear();
+        render();
+        break;
+      case "batch-toggle":
+        if (batchSelected.has(id)) batchSelected.delete(id);
+        else batchSelected.add(id);
+        render();
+        break;
+      case "batch-move":
+        if (batchSelected.size) {
+          sheet = { kind: "batch-move" };
+          render();
+        }
+        break;
+      case "batch-move-confirm": {
+        const targetCat = (shadow.querySelector("#pb-pick-category") as HTMLSelectElement)?.value;
+        if (targetCat && batchSelected.size) {
+          const count = batchSelected.size;
+          store.batchMove([...batchSelected], targetCat);
+          batchSelected.clear();
+          batchMode = false;
+          sheet = { kind: "list" };
+          render();
+          toast(tr("toastBatchMoved", { count }));
+        }
+        break;
+      }
+      case "batch-tag": {
+        if (!batchSelected.size) break;
+        const input = window.prompt(tr("batchTagPrompt"), "");
+        if (input === null) break;
+        const tags = input.split(/[,，]/).map((x) => x.trim()).filter(Boolean);
+        if (!tags.length) break;
+        const count = batchSelected.size;
+        store.batchTag([...batchSelected], tags);
+        batchSelected.clear();
+        batchMode = false;
+        render();
+        toast(tr("toastBatchTagged", { count }));
+        break;
+      }
+      case "batch-delete": {
+        if (!batchSelected.size) break;
+        if (!window.confirm(tr("confirmBatchDelete", { count: batchSelected.size }))) break;
+        const count = batchSelected.size;
+        store.batchDelete([...batchSelected]);
+        batchSelected.clear();
+        batchMode = false;
+        render();
+        toast(tr("toastBatchDeleted", { count }));
+        break;
+      }
+      case "batch-export": {
+        if (!batchSelected.size) break;
+        const cards = store.state.cards.filter((c: any) => batchSelected.has(c.id));
+        download(
+          "promptbox-selected.json",
+          exportExtJson({ ...store.state, cards }),
+          "application/json",
+        );
+        toast(tr("toastBatchExported", { count: cards.length }));
+        break;
+      }
+      case "move-confirm": {
+        const targetCat = (shadow.querySelector("#pb-pick-category") as HTMLSelectElement)?.value;
+        if (card && targetCat) {
+          store.moveCard(card.id, targetCat);
+          const cat = store.state.categories.find((c: any) => c.id === targetCat);
+          sheet = { kind: "list" };
+          render();
+          toast(tr("toastMoved", { name: cat?.name || targetCat }));
+        }
+        break;
+      }
       case "fill":
         if (card) selectCard(card, "replace");
         break;
@@ -310,6 +1330,12 @@ export function createPanel(
       case "preview":
         sheet = { kind: "preview", cardId: id };
         render();
+        break;
+      case "preview-append":
+        if (card) previewInsert(card, "append");
+        break;
+      case "preview-replace":
+        if (card) previewInsert(card, "replace");
         break;
       case "edit":
         sheet = { kind: "editor", cardId: id };
@@ -323,32 +1349,26 @@ export function createPanel(
         sheet = { kind: "list" };
         render();
         break;
-      case "favorite": {
-        if (!card) break;
-        try {
-          if (card.categoryId === "cat_quick") {
-            store.removeCard(card.id);
-            toast("已移出快捷区");
-          } else {
-            const existing = store.state.cards.find(
-              (c: any) => !c.deletedAt && c.categoryId === "cat_quick" && c.sourceCardId === card.id,
-            );
-            if (existing) {
-              store.unfavoriteCard(card.id);
-              toast("已取消收藏");
-            } else {
-              store.favoriteCard(card.id);
-              toast("已收藏到快捷区");
-            }
-          }
-        } catch {
-          toast("收藏操作失败", true);
+      case "favorite":
+        if (card) toggleFavorite(card);
+        break;
+      case "polish": {
+        const promptEl = shadow.querySelector("#pb-edit-prompt") as HTMLTextAreaElement | null;
+        if (promptEl) {
+          promptEl.value = polishLocally(promptEl.value, locale).text;
+          promptEl.focus();
+          toast(tr("polished"));
         }
-        render();
         break;
       }
       case "fill-raw":
-        if (card) void doInsert(card, applySystemMacros(cardPromptText(card, store.state.cards)), sheet.kind === "vars" ? sheet.mode : "replace");
+        if (card) {
+          void doInsert(
+            card,
+            applySystemMacros(promptOf(card)),
+            sheet.kind === "vars" ? sheet.mode : "replace",
+          );
+        }
         break;
       case "vars-fill":
       case "vars-append": {
@@ -358,66 +1378,390 @@ export function createPanel(
           values[input.dataset.var || ""] = input.value;
         });
         saveVarMemory(varMemoryStorage, card.id, values);
-        const text = fillVariables(cardPromptText(card, store.state.cards), values);
+        const text = fillVariables(promptOf(card), values);
         void doInsert(card, text, action === "vars-append" ? "append" : "replace");
         break;
       }
-      case "save": {
-        const title = (shadow.querySelector("#pb-edit-title") as HTMLInputElement)?.value.trim();
-        if (!title) {
-          toast("标题必填", true);
-          break;
-        }
-        const category = (shadow.querySelector("#pb-edit-category") as HTMLSelectElement)?.value;
-        const tags = ((shadow.querySelector("#pb-edit-tags") as HTMLInputElement)?.value || "")
-          .split(/[,，]/)
-          .map((t) => t.trim())
-          .filter(Boolean);
-        const prompt = (shadow.querySelector("#pb-edit-prompt") as HTMLTextAreaElement)?.value || "";
-        const manualRaw = (shadow.querySelector("#pb-edit-manual") as HTMLSelectElement)?.value;
-        const manualVars = manualRaw === "true" ? true : manualRaw === "false" ? false : undefined;
-        try {
-          if (id && card) {
-            store.updateCard(id, {
-              title,
-              prompt,
-              categoryId: category,
-              tags,
-              manualVars: manualVars === undefined ? null : manualVars,
-            });
-            toast("已保存");
-          } else {
-            store.addCard({ title, prompt, categoryId: category, tags, manualVars });
-            toast("已新建");
-          }
-          sheet = { kind: "list" };
+      case "save":
+        saveEditor(id, card);
+        break;
+      case "delete":
+        if (card) deleteCard(card);
+        break;
+      case "restore": {
+        const restored = store.restoreCard(id);
+        render();
+        if (restored) toast(tr("toastRestored"));
+        break;
+      }
+      case "purge": {
+        const deleted = store.state.cards.find((c: any) => c.id === id && c.deletedAt);
+        if (deleted && window.confirm(tr("confirmPurge", { title: titleOf(deleted) }))) {
+          store.purgeCard(id);
           render();
-        } catch {
-          toast("保存失败（存储可能已满）", true);
+          toast(tr("toastPurged"));
         }
         break;
       }
-      case "delete":
-        if (card && window.confirm(`删除卡片「${card.title}」？`)) {
-          store.removeCard(card.id);
-          sheet = { kind: "list" };
+      case "clear-deleted": {
+        const count = store.state.cards.filter((c: any) => c.deletedAt).length;
+        if (count && window.confirm(tr("confirmClearDeleted", { count }))) {
+          store.clearRecentDeleted();
           render();
-          toast("已删除");
+          toast(tr("toastClearedDeleted"));
         }
         break;
+      }
       case "import":
         fileInput.click();
         break;
+      case "import-bookmarks":
+        bookmarksFileInput.click();
+        break;
       case "export-md":
         download(mdFilename(), exportExtMarkdown(store.state), "text/markdown");
-        toast("已导出 Markdown");
+        toast(tr("toastExportedMd"));
         break;
       case "export-json":
         download("promptbox-export.json", exportExtJson(store.state), "application/json");
-        toast("已导出 JSON");
+        toast(tr("toastExportedJson"));
+        break;
+      case "backup-now": {
+        const result = saveSnapshot(prefsStorage, {
+          md: exportExtMarkdown(store.state),
+          json: exportExtJson(store.state),
+        });
+        render();
+        toast(
+          result.saved
+            ? tr("toastBackupDone")
+            : result.reason === "TOO_LARGE"
+              ? tr("toastBackupTooLarge")
+              : tr("toastBackupFailed"),
+          !result.saved,
+        );
+        break;
+      }
+      case "backup-export":
+      case "backup-export-json": {
+        const snap = loadSnapshots(prefsStorage).find((s) => s.id === id);
+        if (snap) {
+          if (action === "backup-export") {
+            download(mdFilename(snap.at), snap.md, "text/markdown");
+          } else {
+            download("promptbox-backup.json", snap.json, "application/json");
+          }
+        }
+        break;
+      }
+      case "backup-delete":
+        removeSnapshot(prefsStorage, id);
+        render();
+        toast(tr("toastBackupDeleted"));
         break;
     }
   };
+
+  // ---- 右键 / 长按菜单触发（卡片、快捷 chips、分类、链接、收藏夹文件夹）----
+  type MenuTarget =
+    | { card: any }
+    | { cat: any }
+    | { link: any }
+    | { folder: any };
+  function menuTargetOf(event: Event): MenuTarget | null {
+    const el = event.target as HTMLElement;
+    const cardEl = el.closest<HTMLElement>(".pb-card[data-id], .pb-chip[data-id]");
+    if (cardEl?.dataset.id) {
+      const card = cardById(cardEl.dataset.id);
+      if (card) return { card };
+    }
+    const linkEl = el.closest<HTMLElement>(".pb-link[data-id]");
+    if (linkEl?.dataset.id) {
+      const link = (store.state.links || []).find((l: any) => l.id === linkEl.dataset.id);
+      if (link) return { link };
+    }
+    const folderEl = el.closest<HTMLElement>(".pb-bookmark-folder[data-id]");
+    if (folderEl?.dataset.id) {
+      const folder = store.state.categories.find((c: any) => c.id === folderEl.dataset.id);
+      if (folder) return { folder };
+    }
+    const catEl = el.closest<HTMLElement>('.pb-cat[data-action="category"][data-id]');
+    if (catEl?.dataset.id) {
+      const cat = store.state.categories.find((c: any) => c.id === catEl.dataset.id);
+      if (cat) return { cat };
+    }
+    return null;
+  }
+
+  function openMenuFor(target: MenuTarget, x: number, y: number): boolean {
+    if ("card" in target) openCardMenu(target.card, x, y);
+    else if ("link" in target) openLinkMenu(target.link, x, y);
+    else if ("folder" in target) openFolderMenu(target.folder, x, y);
+    else return openCategoryMenu(target.cat, x, y);
+    return true;
+  }
+
+  const onContextMenu = (event: MouseEvent) => {
+    // 长按刚开过菜单时浏览器可能补发 contextmenu：去重不重开
+    if (Date.now() - menuOpenedAt < 600 && !menuEl.hidden) {
+      event.preventDefault();
+      return;
+    }
+    const target = menuTargetOf(event);
+    if (!target) return; // 非卡片/分类/链接区域保留原生菜单
+    if (openMenuFor(target, event.clientX, event.clientY)) {
+      event.preventDefault(); // 右键不触发填入/拖动
+      event.stopPropagation();
+    }
+  };
+
+  // ---- 手势：长按菜单 / 卡片滑动 / sheet 下滑关闭 / 列表下拉刷新 ----
+  // 横向位移占优才接管卡片滑动，纵向交给滚动；长按移动超阈值取消；
+  // sheet 只认顶部把手/标题下拉；下拉刷新只认列表顶部下拉。
+  interface Gesture {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    mode: "pending" | "swipe" | "sheet" | "pull" | "scroll";
+    cardEl: HTMLElement | null;
+    cardId: string;
+    baseOffset: number;
+    sheetEl: HTMLElement | null;
+    pullCandidate: boolean;
+    longPressTimer: ReturnType<typeof setTimeout> | null;
+    longFired: boolean;
+  }
+  let gesture: Gesture | null = null;
+  let pullHandledAt = 0;
+
+  function cancelLongPress(g: Gesture | null): void {
+    if (g?.longPressTimer) clearTimeout(g.longPressTimer);
+    if (g) g.longPressTimer = null;
+  }
+
+  function pullIndicator(): HTMLElement | null {
+    return shadow.querySelector("[data-pull-indicator]") as HTMLElement | null;
+  }
+
+  function setPull(dy: number): void {
+    const indicator = pullIndicator();
+    if (!indicator) return;
+    indicator.style.height = `${Math.min(Math.max(dy, 0) * 0.6, 72)}px`;
+    indicator.classList.toggle("ready", pullRefreshShouldTrigger(dy));
+  }
+
+  function finishPull(dy: number): void {
+    const indicator = pullIndicator();
+    if (indicator) {
+      indicator.style.height = "0px";
+      indicator.classList.remove("ready");
+    }
+    if (pullRefreshShouldTrigger(dy) && Date.now() - pullHandledAt > 500) {
+      pullHandledAt = Date.now();
+      render();
+      toast(t()("toastRefreshed"));
+    }
+  }
+
+  const onPointerDown = (event: PointerEvent) => {
+    if (event.button !== 0 && event.pointerType === "mouse") return;
+    const el = event.target as HTMLElement;
+    const cardEl = el.closest<HTMLElement>(".pb-card[data-id]");
+    const sheetGrab = el.closest<HTMLElement>(".pb-sheet-grab, .pb-sheet-title");
+    const sheetEl = sheetGrab?.closest<HTMLElement>(".pb-sheet") || null;
+    const menuTarget = menuTargetOf(event);
+    const g: Gesture = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      mode: "pending",
+      cardEl: cardEl && !el.closest(".pb-batch-check") ? cardEl : null,
+      cardId: cardEl?.dataset.id || "",
+      baseOffset: cardEl ? parseFloat(cardEl.dataset.offset || "0") || 0 : 0,
+      sheetEl: sheet.kind !== "list" ? sheetEl : null,
+      pullCandidate: sheet.kind === "list" && body.contains(el) && body.scrollTop <= 0,
+      longPressTimer: null,
+      longFired: false,
+    };
+    gesture = g;
+    if (menuTarget) {
+      // 长按约 400ms 开菜单；移动超阈值（滚动/滑动意图）取消；到点吞随后 click
+      g.longPressTimer = setTimeout(() => {
+        if (gesture !== g || g.mode !== "pending") return;
+        g.longFired = true;
+        if (openMenuFor(menuTarget, g.startX, g.startY)) {
+          suppressClickUntil = Date.now() + 600;
+          try {
+            navigator.vibrate?.(10);
+          } catch {
+            /* 无振动能力忽略 */
+          }
+        }
+      }, LONG_PRESS_MS);
+    }
+  };
+
+  const onPointerMove = (event: PointerEvent) => {
+    const g = gesture;
+    if (!g || event.pointerId !== g.pointerId || g.longFired) return;
+    const dx = event.clientX - g.startX;
+    const dy = event.clientY - g.startY;
+    if (g.mode === "pending") {
+      if (g.sheetEl && dy > 8 && dy > Math.abs(dx)) {
+        g.mode = "sheet";
+        cancelLongPress(g);
+        g.sheetEl.style.transition = "none";
+      } else if (g.cardEl && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+        g.mode = "swipe";
+        cancelLongPress(g);
+        g.cardEl.style.transition = "none";
+        try {
+          g.cardEl.setPointerCapture(event.pointerId);
+        } catch {
+          /* 捕获失败不影响滑动判定 */
+        }
+      } else if (g.pullCandidate && dy > 12 && dy > Math.abs(dx) * 1.5 && body.scrollTop <= 0) {
+        g.mode = "pull";
+        cancelLongPress(g);
+      } else if (longPressCancelled(dx, dy)) {
+        cancelLongPress(g);
+        if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) g.mode = "scroll";
+      }
+    }
+    if (g.mode === "swipe" && g.cardEl) {
+      const offset = Math.max(-180, Math.min(120, g.baseOffset + dx));
+      g.cardEl.style.transform = `translateX(${offset}px)`;
+    } else if (g.mode === "sheet" && g.sheetEl) {
+      g.sheetEl.style.transform = `translateY(${Math.max(0, dy)}px)`;
+    } else if (g.mode === "pull") {
+      setPull(dy);
+    }
+  };
+
+  function endGesture(event: PointerEvent, cancelled: boolean): void {
+    const g = gesture;
+    if (!g || event.pointerId !== g.pointerId) return;
+    gesture = null;
+    cancelLongPress(g);
+    if (g.longFired) return;
+    const dx = event.clientX - g.startX;
+    const dy = event.clientY - g.startY;
+    if (g.mode === "swipe" && g.cardEl) {
+      const cardEl = g.cardEl;
+      cardEl.style.transition = "";
+      if (Math.abs(dx) > 8) suppressClickUntil = Date.now() + 400;
+      const final = Math.max(-180, Math.min(120, g.baseOffset + dx));
+      const outcome = cancelled || Math.abs(dx) <= 8 ? "keep" : swipeOutcome(final);
+      const card = cardById(g.cardId);
+      if (outcome === "favorite" && card) {
+        cardEl.dataset.offset = "0";
+        cardEl.style.transform = "";
+        toggleFavorite(card);
+      } else if (outcome === "delete" && card) {
+        cardEl.dataset.offset = "0";
+        cardEl.style.transform = "";
+        deleteCard(card);
+      } else {
+        const offset =
+          outcome === "reveal-left"
+            ? SWIPE_FAV_WIDTH
+            : outcome === "reveal-right"
+              ? -SWIPE_EDIT_DELETE_WIDTH
+              : outcome === "keep"
+                ? g.baseOffset
+                : 0;
+        cardEl.dataset.offset = String(offset);
+        cardEl.style.transform = offset ? `translateX(${offset}px)` : "";
+      }
+    } else if (g.mode === "sheet" && g.sheetEl) {
+      g.sheetEl.style.transition = "";
+      if (Math.abs(dy) > 8) suppressClickUntil = Date.now() + 400;
+      if (!cancelled && sheetDragShouldClose(dy)) {
+        sheet = { kind: "list" };
+        render();
+      } else {
+        g.sheetEl.style.transform = "";
+      }
+    } else if (g.mode === "pull") {
+      if (Math.abs(dy) > 8) suppressClickUntil = Date.now() + 400;
+      finishPull(cancelled ? 0 : dy);
+    }
+  }
+
+  const onPointerUp = (event: PointerEvent) => endGesture(event, false);
+  const onPointerCancel = (event: PointerEvent) => endGesture(event, true);
+
+  // 触摸下拉刷新：列表顶部下拉时 preventDefault 阻止滚动链，驱动指示器；
+  // 其余方向不拦截，纵向滚动照常。（鼠标下拉走上面的 pointer 手势）
+  let touchPull: { startX: number; startY: number; active: boolean } | null = null;
+  const onTouchStart = (event: TouchEvent) => {
+    if (sheet.kind !== "list" || body.scrollTop > 0 || event.touches.length !== 1) {
+      touchPull = null;
+      return;
+    }
+    const touch = event.touches[0];
+    touchPull = { startX: touch.clientX, startY: touch.clientY, active: false };
+  };
+  const onTouchMove = (event: TouchEvent) => {
+    if (!touchPull || event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    const dx = touch.clientX - touchPull.startX;
+    const dy = touch.clientY - touchPull.startY;
+    if (dy > 0 && dy > Math.abs(dx) * 1.5 && body.scrollTop <= 0) {
+      touchPull.active = true;
+      event.preventDefault();
+      setPull(dy);
+    }
+  };
+  const onTouchEnd = (event: TouchEvent) => {
+    if (!touchPull) return;
+    const wasActive = touchPull.active;
+    const dy = (event.changedTouches[0]?.clientY ?? touchPull.startY) - touchPull.startY;
+    touchPull = null;
+    if (wasActive) {
+      suppressClickUntil = Date.now() + 400;
+      finishPull(dy);
+    }
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && !menuEl.hidden) {
+      event.preventDefault();
+      event.stopPropagation(); // 只关菜单/下拉，不连带关面板
+      closeMenu();
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      const el = event.target as HTMLElement;
+      if (el.closest("input, textarea, select, button, a")) return;
+      const row = el.closest<HTMLElement>(".pb-cat[data-action], .pb-link[data-action]");
+      if (row) {
+        event.preventDefault();
+        row.click();
+      }
+    }
+  };
+
+  const onDocumentPointerDown = (event: Event) => {
+    if (menuEl.hidden) return;
+    const path = typeof (event as any).composedPath === "function" ? (event as any).composedPath() : [];
+    if (path.includes(menuEl)) return;
+    // 点下拉按钮本身由 click 切换，不在这里先关掉
+    if (path.some((n: any) => n?.dataset?.action === "dropdown")) return;
+    closeMenu(); // 点面板外关闭菜单
+  };
+
+  shadow.addEventListener("contextmenu", onContextMenu as EventListener);
+  shadow.addEventListener("pointerdown", onPointerDown as EventListener);
+  shadow.addEventListener("pointermove", onPointerMove as EventListener);
+  shadow.addEventListener("pointerup", onPointerUp as EventListener);
+  shadow.addEventListener("pointercancel", onPointerCancel as EventListener);
+  shadow.addEventListener("touchstart", onTouchStart as EventListener, { passive: true });
+  shadow.addEventListener("touchmove", onTouchMove as EventListener, { passive: false });
+  shadow.addEventListener("touchend", onTouchEnd as EventListener);
+  shadow.addEventListener("touchcancel", onTouchEnd as EventListener);
+  shadow.addEventListener("keydown", onKeyDown as EventListener, true);
+  document.addEventListener("pointerdown", onDocumentPointerDown, true);
 
   shadow.addEventListener("click", onClick);
   const syncVarPreview = () => {
@@ -429,10 +1773,37 @@ export function createPanel(
     shadow.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-var]").forEach((input) => {
       values[input.dataset.var || ""] = input.value;
     });
-    previewEl.innerHTML = variablePreviewHtml(cardPromptText(card, store.state.cards), values);
+    previewEl.innerHTML = variablePreviewHtml(promptOf(card), values);
   };
-  shadow.addEventListener("input", syncVarPreview);
-  shadow.addEventListener("change", syncVarPreview);
+  const syncPreviewDirty = (event: Event) => {
+    if ((event.target as HTMLElement).id !== "pb-preview-text" || sheet.kind !== "preview") return;
+    const card = cardById(sheet.cardId);
+    if (!card) return;
+    const draft = (event.target as HTMLTextAreaElement).value;
+    const dirty = draft !== promptOf(card);
+    const modes = shadow.querySelector("[data-preview-save-modes]") as HTMLElement | null;
+    if (modes) modes.hidden = !dirty;
+    const dot = shadow.querySelector("[data-preview-dirty]") as HTMLElement | null;
+    if (dot) dot.hidden = !dirty;
+  };
+  const syncSaveModeHighlight = (event: Event) => {
+    const el = event.target as HTMLInputElement;
+    if (el.name !== "pb-preview-save") return;
+    shadow.querySelectorAll(".pb-save-option").forEach((option) => {
+      const input = option.querySelector("input") as HTMLInputElement | null;
+      option.classList.toggle("is-checked", Boolean(input?.checked));
+    });
+  };
+  const onInput = (event: Event) => {
+    syncVarPreview();
+    syncPreviewDirty(event);
+  };
+  const onChange = (event: Event) => {
+    syncVarPreview();
+    syncSaveModeHighlight(event);
+  };
+  shadow.addEventListener("input", onInput);
+  shadow.addEventListener("change", onChange);
   searchInput.addEventListener("input", () => {
     query = searchInput.value;
     if (sheet.kind !== "list") sheet = { kind: "list" };
@@ -443,6 +1814,11 @@ export function createPanel(
     fileInput.value = "";
     if (file) void handleImport(file);
   });
+  bookmarksFileInput.addEventListener("change", () => {
+    const file = bookmarksFileInput.files?.[0];
+    bookmarksFileInput.value = "";
+    if (file) void handleBookmarksImport(file);
+  });
 
   render();
   return {
@@ -450,9 +1826,23 @@ export function createPanel(
     refresh: render,
     toast,
     destroy: () => {
+      if (gesture) cancelLongPress(gesture);
+      gesture = null;
+      closeMenu();
       shadow.removeEventListener("click", onClick);
-      shadow.removeEventListener("input", syncVarPreview);
-      shadow.removeEventListener("change", syncVarPreview);
+      shadow.removeEventListener("contextmenu", onContextMenu as EventListener);
+      shadow.removeEventListener("pointerdown", onPointerDown as EventListener);
+      shadow.removeEventListener("pointermove", onPointerMove as EventListener);
+      shadow.removeEventListener("pointerup", onPointerUp as EventListener);
+      shadow.removeEventListener("pointercancel", onPointerCancel as EventListener);
+      shadow.removeEventListener("touchstart", onTouchStart as EventListener);
+      shadow.removeEventListener("touchmove", onTouchMove as EventListener);
+      shadow.removeEventListener("touchend", onTouchEnd as EventListener);
+      shadow.removeEventListener("touchcancel", onTouchEnd as EventListener);
+      shadow.removeEventListener("keydown", onKeyDown as EventListener, true);
+      document.removeEventListener("pointerdown", onDocumentPointerDown, true);
+      shadow.removeEventListener("input", onInput);
+      shadow.removeEventListener("change", onChange);
       rootEl.remove();
     },
   };

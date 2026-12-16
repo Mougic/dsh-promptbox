@@ -45,8 +45,14 @@ function manifestFor(browser) {
       default_popup: "popup.html",
       default_icon: { 16: "icons/icon16.png", 32: "icons/icon32.png" },
     },
-    // 权限最小化：仅 storage + 7 站点 host 权限；不申请 tabs/cookies/activeTab 等
-    permissions: ["storage"],
+    // 权限最小化：storage + contextMenus（页面右键存卡）+ 7 站点 host 权限；
+    // 不申请 tabs/cookies/activeTab/scripting 等。background 为最小脚本，
+    // 只注册/处理「存为提示词卡片」右键菜单（contextMenus 只能在 background 用）。
+    permissions: ["storage", "contextMenus"],
+    background:
+      browser === "firefox"
+        ? { scripts: ["background.js"] } // Firefox MV3 event page
+        : { service_worker: "background.js" }, // Chrome/Edge MV3 service worker
     host_permissions: ALL_MATCHES,
     content_scripts: [
       {
@@ -58,9 +64,8 @@ function manifestFor(browser) {
   };
   delete manifest.default_locale;
   if (browser === "firefox") {
-    // Firefox MV3 差异：需要 gecko id 才能用 storage 等 API 的稳定身份；
-    // 本扩展无 background 脚本（数据装配在 content/popup 内完成），
-    // 因此避开 Chrome service_worker 与 Firefox event page 的分歧。
+    // Firefox MV3 差异：需要 gecko id 才能用 storage/menus 等 API 的稳定身份；
+    // background 用 event page（scripts），与 Chrome service_worker 分开声明。
     manifest.browser_specific_settings = {
       gecko: {
         id: "promptbox@dsh-promptbox",
@@ -129,7 +134,7 @@ async function buildTarget(browser, outName) {
   await rm(outDir, { recursive: true, force: true });
   await mkdir(outDir, { recursive: true });
 
-  for (const entry of ["content", "popup"]) {
+  for (const entry of ["content", "popup", "background"]) {
     await esbuild.build({
       entryPoints: [path.join(root, "src", `${entry}.ts`)],
       outfile: path.join(outDir, `${entry}.js`),
@@ -159,7 +164,7 @@ const chromeDir = await buildTarget("chrome", "dist");
 const firefoxDir = await buildTarget("firefox", "dist-firefox");
 
 for (const dir of [chromeDir, firefoxDir]) {
-  const files = ["manifest.json", "content.js", "popup.js", "popup.html"];
+  const files = ["manifest.json", "content.js", "popup.js", "background.js", "popup.html"];
   for (const f of files) {
     const size = (await readFile(path.join(dir, f))).length;
     console.log(`${path.basename(dir)}/${f.padEnd(14)} ${(size / 1024).toFixed(1)} KB`);
