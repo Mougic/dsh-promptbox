@@ -22,6 +22,7 @@ import {
   quickStripHtml,
   tagChipsHtml,
   variableFormHtml,
+  variablePreviewHtml,
 } from "./panel-view.ts";
 import {
   exportExtJson,
@@ -89,6 +90,9 @@ const CSS = `
 .pb-field input, .pb-field select, .pb-field textarea { width: 100%; padding: 7px 10px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 13px; background: #fff; color: inherit; }
 .pb-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 12px; line-height: 1.6; max-height: 320px; overflow-y: auto; font-family: inherit; }
 .pb-note { color: #86868b; font-size: 12px; margin: 4px 0 10px; }
+.pb-var-preview-label { color: #6e6e73; font-size: 12px; margin: 10px 0 4px; }
+.pb-var-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 10px 12px; line-height: 1.6; max-height: 180px; overflow-y: auto; font-size: 13px; }
+.pb-var-unfilled { background: #fff3cd; color: #7a5b00; border-radius: 4px; padding: 0 2px; }
 .pb-sheet-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
 .pb-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #fff; border-top: 1px solid #e5e5ea; }
 .pb-toast { flex: 1; color: #424245; min-height: 16px; }
@@ -102,7 +106,8 @@ const CSS = `
   .pb-btn:hover { background: #38383a; }
   .pb-badge { background: #38383a; color: #aeaeb2; }
   .pb-card-body, .pb-toast { color: #d1d1d6; }
-  .pb-preview { background: #1c1c1e; }
+  .pb-preview, .pb-var-preview { background: #1c1c1e; }
+  .pb-var-unfilled { background: #4a3d00; color: #ffd60a; }
 }
 `;
 
@@ -193,6 +198,7 @@ export function createPanel(
         card,
         promptableVariables(prompt),
         loadVarMemory(varMemoryStorage, card.id),
+        prompt,
       );
       return;
     }
@@ -414,6 +420,19 @@ export function createPanel(
   };
 
   shadow.addEventListener("click", onClick);
+  const syncVarPreview = () => {
+    if (sheet.kind !== "vars") return;
+    const card = cardById(sheet.cardId);
+    const previewEl = shadow.querySelector("[data-var-preview]");
+    if (!card || !previewEl) return;
+    const values: Record<string, string> = {};
+    shadow.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-var]").forEach((input) => {
+      values[input.dataset.var || ""] = input.value;
+    });
+    previewEl.innerHTML = variablePreviewHtml(cardPromptText(card, store.state.cards), values);
+  };
+  shadow.addEventListener("input", syncVarPreview);
+  shadow.addEventListener("change", syncVarPreview);
   searchInput.addEventListener("input", () => {
     query = searchInput.value;
     if (sheet.kind !== "list") sheet = { kind: "list" };
@@ -432,6 +451,8 @@ export function createPanel(
     toast,
     destroy: () => {
       shadow.removeEventListener("click", onClick);
+      shadow.removeEventListener("input", syncVarPreview);
+      shadow.removeEventListener("change", syncVarPreview);
       rootEl.remove();
     },
   };

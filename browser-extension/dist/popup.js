@@ -2944,7 +2944,7 @@ Requirements: Keep key information and remove unnecessary jargon`,
       </div>`;
     }).join("");
   }
-  function variableFormHtml(card, specs, remembered) {
+  function variableFormHtml(card, specs, remembered, prompt = "") {
     const fields = specs.map((spec) => {
       const value = remembered[spec.name] ?? spec.defaultValue ?? "";
       if (spec.kind === "choice" && spec.options?.length) {
@@ -2959,6 +2959,8 @@ Requirements: Keep key information and remove unnecessary jargon`,
     <div class="pb-sheet-title">填充变量 · ${escapeHtml(card.title)}</div>
     ${fields}
     <div class="pb-note">{{$date}} / {{$time}} 系统宏会自动填入当前日期/时间</div>
+    <div class="pb-var-preview-label">填入预览</div>
+    <div class="pb-var-preview" data-var-preview aria-live="polite">${variablePreviewHtml(prompt, initialVarValues(specs, remembered))}</div>
     <div class="pb-sheet-actions">
       <button class="pb-btn" data-action="back">返回</button>
       <button class="pb-btn" data-action="fill-raw" data-id="${escapeHtml(card.id)}">原样填入</button>
@@ -3002,6 +3004,28 @@ Requirements: Keep key information and remove unnecessary jargon`,
       <button class="pb-btn primary" data-action="save" data-id="${escapeHtml(card?.id || "")}">保存</button>
     </div>
   </div>`;
+  }
+  function initialVarValues(specs, remembered) {
+    const values = {};
+    for (const spec of specs) {
+      values[spec.name] = remembered[spec.name] ?? spec.defaultValue ?? (spec.kind === "choice" && spec.options?.length ? spec.options[0] : "");
+    }
+    return values;
+  }
+  function variablePreviewHtml(prompt, values, now = /* @__PURE__ */ new Date()) {
+    const specs = new Map(parseVariables(prompt).map((v) => [v.name, v]));
+    return escapeHtml(String(prompt || "")).replace(/\{\{([^{}]*)\}\}/g, (whole, raw) => {
+      const inner = String(raw).trim();
+      if (inner === "$date" || inner === "$time") {
+        return escapeHtml(macroValue(inner === "$date" ? "date" : "time", now));
+      }
+      const name = inner.split(/[=\[]/)[0].trim();
+      const spec = specs.get(name);
+      if (!spec) return whole;
+      const value = values[name];
+      if (value !== void 0 && value !== "") return escapeHtml(value);
+      return `<mark class="pb-var-unfilled">{{${escapeHtml(name)}}}</mark>`;
+    });
   }
 
   // src/panel.ts
@@ -3053,6 +3077,9 @@ Requirements: Keep key information and remove unnecessary jargon`,
 .pb-field input, .pb-field select, .pb-field textarea { width: 100%; padding: 7px 10px; border: 1px solid #d1d1d6; border-radius: 8px; font-size: 13px; background: #fff; color: inherit; }
 .pb-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 12px; line-height: 1.6; max-height: 320px; overflow-y: auto; font-family: inherit; }
 .pb-note { color: #86868b; font-size: 12px; margin: 4px 0 10px; }
+.pb-var-preview-label { color: #6e6e73; font-size: 12px; margin: 10px 0 4px; }
+.pb-var-preview { white-space: pre-wrap; word-break: break-word; background: #f5f5f7; border-radius: 8px; padding: 10px 12px; line-height: 1.6; max-height: 180px; overflow-y: auto; font-size: 13px; }
+.pb-var-unfilled { background: #fff3cd; color: #7a5b00; border-radius: 4px; padding: 0 2px; }
 .pb-sheet-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; flex-wrap: wrap; }
 .pb-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #fff; border-top: 1px solid #e5e5ea; }
 .pb-toast { flex: 1; color: #424245; min-height: 16px; }
@@ -3066,7 +3093,8 @@ Requirements: Keep key information and remove unnecessary jargon`,
   .pb-btn:hover { background: #38383a; }
   .pb-badge { background: #38383a; color: #aeaeb2; }
   .pb-card-body, .pb-toast { color: #d1d1d6; }
-  .pb-preview { background: #1c1c1e; }
+  .pb-preview, .pb-var-preview { background: #1c1c1e; }
+  .pb-var-unfilled { background: #4a3d00; color: #ffd60a; }
 }
 `;
   function createPanel(store, host, varMemoryStorage) {
@@ -3133,7 +3161,8 @@ Requirements: Keep key information and remove unnecessary jargon`,
         body.innerHTML = variableFormHtml(
           card,
           promptableVariables(prompt),
-          loadVarMemory(varMemoryStorage, card.id)
+          loadVarMemory(varMemoryStorage, card.id),
+          prompt
         );
         return;
       }
@@ -3341,6 +3370,19 @@ Requirements: Keep key information and remove unnecessary jargon`,
       }
     };
     shadow.addEventListener("click", onClick);
+    const syncVarPreview = () => {
+      if (sheet.kind !== "vars") return;
+      const card = cardById(sheet.cardId);
+      const previewEl = shadow.querySelector("[data-var-preview]");
+      if (!card || !previewEl) return;
+      const values = {};
+      shadow.querySelectorAll("[data-var]").forEach((input) => {
+        values[input.dataset.var || ""] = input.value;
+      });
+      previewEl.innerHTML = variablePreviewHtml(cardPromptText(card, store.state.cards), values);
+    };
+    shadow.addEventListener("input", syncVarPreview);
+    shadow.addEventListener("change", syncVarPreview);
     searchInput.addEventListener("input", () => {
       query = searchInput.value;
       if (sheet.kind !== "list") sheet = { kind: "list" };
@@ -3358,6 +3400,8 @@ Requirements: Keep key information and remove unnecessary jargon`,
       toast,
       destroy: () => {
         shadow.removeEventListener("click", onClick);
+        shadow.removeEventListener("input", syncVarPreview);
+        shadow.removeEventListener("change", syncVarPreview);
         rootEl.remove();
       }
     };

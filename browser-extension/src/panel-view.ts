@@ -7,7 +7,7 @@
 // client/logic、client/dom），只有视图层在本目录重写为 Shadow DOM 面板，
 // 避免污染站点页面样式、也避免站点样式污染面板。
 import { escapeHtml } from "../../src/core/transfer.ts";
-import { cardPromptText, previewText, quickCards, railCategories } from "../../src/client/logic.ts";
+import { cardPromptText, macroValue, parseVariables, previewText, quickCards, railCategories } from "../../src/client/logic.ts";
 import { categoryDepth, safeCategoryUrl } from "./transfer-ext.ts";
 
 export { escapeHtml };
@@ -90,6 +90,7 @@ export function variableFormHtml(
   card: any,
   specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[] }>,
   remembered: Record<string, string>,
+  prompt = "",
 ): string {
   const fields = specs
     .map((spec) => {
@@ -110,6 +111,8 @@ export function variableFormHtml(
     <div class="pb-sheet-title">填充变量 · ${escapeHtml(card.title)}</div>
     ${fields}
     <div class="pb-note">{{$date}} / {{$time}} 系统宏会自动填入当前日期/时间</div>
+    <div class="pb-var-preview-label">填入预览</div>
+    <div class="pb-var-preview" data-var-preview aria-live="polite">${variablePreviewHtml(prompt, initialVarValues(specs, remembered))}</div>
     <div class="pb-sheet-actions">
       <button class="pb-btn" data-action="back">返回</button>
       <button class="pb-btn" data-action="fill-raw" data-id="${escapeHtml(card.id)}">原样填入</button>
@@ -160,4 +163,44 @@ export function editorHtml(state: any, card: any | null): string {
       <button class="pb-btn primary" data-action="save" data-id="${escapeHtml(card?.id || "")}">保存</button>
     </div>
   </div>`;
+}
+
+/** 变量表单初始值：记忆 > 默认值 > 单选第一项（与 DSH 插件口径一致） */
+export function initialVarValues(
+  specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[] }>,
+  remembered: Record<string, string>,
+): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const spec of specs) {
+    values[spec.name] =
+      remembered[spec.name] ??
+      spec.defaultValue ??
+      (spec.kind === "choice" && spec.options?.length ? spec.options[0] : "");
+  }
+  return values;
+}
+
+/**
+ * 变量填写实时预览（与 DSH v3.1 一致并补未填高亮）：
+ * 已填值原样显示、系统宏替换为当前日期/时间、未填变量保留 {{占位}} 并高亮标示。
+ * values 为空串视为未填（用户清掉默认值时预览如实显示占位，不偷偷套默认）。
+ */
+export function variablePreviewHtml(
+  prompt: string,
+  values: Record<string, string>,
+  now: Date = new Date(),
+): string {
+  const specs = new Map(parseVariables(prompt).map((v) => [v.name, v]));
+  return escapeHtml(String(prompt || "")).replace(/\{\{([^{}]*)\}\}/g, (whole, raw: string) => {
+    const inner = String(raw).trim();
+    if (inner === "$date" || inner === "$time") {
+      return escapeHtml(macroValue(inner === "$date" ? "date" : "time", now));
+    }
+    const name = inner.split(/[=\[]/)[0].trim();
+    const spec = specs.get(name);
+    if (!spec) return whole;
+    const value = values[name];
+    if (value !== undefined && value !== "") return escapeHtml(value);
+    return `<mark class="pb-var-unfilled">{{${escapeHtml(name)}}}</mark>`;
+  });
 }

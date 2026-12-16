@@ -61,6 +61,7 @@ means full replace, "Append" adds to the end. Inserts are verified with
 normalized text checks; if the page framework rolls the text back, a delayed
 recheck falls back to the clipboard and says so honestly.
 
+While filling variables, a live preview shows the completed prompt; unfilled variables stay highlighted.
 Variable syntax: `{{name}}`, `{{name=default}}`, `{{name=[option1|option2]}}`
 (single choice), `{{$date}}` / `{{$time}}` system macros. Variable values are
 remembered locally (extension storage, never exported).
