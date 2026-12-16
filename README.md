@@ -97,6 +97,10 @@ npm run pack         # npm pack --dry-run
 - 不要手改 `lib/`，它由 `scripts/build.mjs` 生成。
 - 宿主的 DOM 差异只改 `src/client/dom.ts`，业务层不直接查选择器。
 
+## Skill 版
+
+[`promptbox-skill/`](promptbox-skill/README.md) 是 v3.0.0 的 Muse skill 版：35 张预置卡 + 自定义卡 + 变量填充 + 导入导出，任何对话里都能调用；与插件数据靠导入导出手动互通，不自动同步。
+
 ## 已知限制
 
 1. 入口与「另存为」按钮靠 DOM 定位（多级候选 + 幂等标记），DSH 大改版布局时需要调整 `src/client/dom.ts`。

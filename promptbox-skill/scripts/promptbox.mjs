@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+// promptbox.mjs — PromptBox skill CLI（无第三方依赖）
+// 数据：data/presets.json（v3.0.0 预置 35 张，只读）+ data/custom-cards.json（自定义卡，读写）
+import { readFileSync, writeFileSync, existsSync} from "node:fs";
+import { dirname, join} from "node:path";
+import { fileURLToPath} from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const PRESETS = JSON.parse(readFileSync(join(ROOT, "data/presets.json"), "utf8"));
+const CUSTOM_PATH = join(ROOT, "data/custom-cards.json");
+
+function loadCustom() {
+if (!existsSync(CUSTOM_PATH)) return [];
+try { const d = JSON.parse(readFileSync(CUSTOM_PATH, "utf8")); return Array.isArray(d)? d: (d.cards || []);}
+catch { return [];}
+}
+function saveCustom(cards) { writeFileSync(CUSTOM_PATH, JSON.stringify(cards, null, 2) + "\n");}
+function allCards() {
+return [...PRESETS.cards.map(c => ({...c, source: "preset"})),
+...loadCustom().map(c => ({...c, source: "custom"}))];
+}
+function catName(id) {
+const c = PRESETS.categories.find(x => x.id === id);
+return c? c.name: (id || "未分类");
+}
+function findCard(key) {
+const cards = allCards();
+return cards.find(c => c.id === key) || cards.find(c => c.title === key)
+|| cards.find(c => c.title.includes(key)) || null;
+}
+export function extractVars(text) {
+const seen = [], re = /\{\{\s*([^{}]+?)\s*\}\}/g; let m;
+while ((m = re.exec(text || ""))) { const v = m[1].trim(); if (v &&!seen.includes(v)) seen.push(v);}
+return seen;
+}
+function fail(msg) { console.error("错误：" + msg); process.exit(1);}
+function parseOpts(args) {
+const pos = [], opts = {};
+for (const a of args) {
+const m = a.match(/^--([^=]+)=(.*)$/s);
+if (m) opts[m[1]] = m[2]; else pos.push(a);
+}
+return { pos, opts};
+}
+
+const [cmd,...rest] = process.argv.slice(2);
+const { pos, opts} = parseOpts(rest);
+
+switch (cmd) {
+case "list": {
+const cards = allCards();
+for (const cat of PRESETS.categories) {
+const inCat = cards.filter(c => c.categoryId === cat.id);
+if (!inCat.length) continue;
+console.log(`\n## ${cat.name}（${inCat.length} 张）`);
+for (const c of inCat) console.log(`- ${c.title} [${c.id}] 标签：${(c.tags || []).join("、") || "无"}`);
+}
+const others = cards.filter(c =>!PRESETS.categories.some(cat => cat.id === c.categoryId));
+if (others.length) {
+console.log(`\n## 自定义/其他（${others.length} 张）`);
+for (const c of others) console.log(`- ${c.title} [${c.id}] 分类：${catName(c.categoryId)} 标签：${(c.tags || []).join("、") || "无"}`);
+}
+console.log(`\n共 ${cards.length} 张（预置 ${PRESETS.cards.length} + 自定义 ${loadCustom().length}）`);
+break;
+}
+case "search": {
+const kw = pos.join(" ").trim(); if (!kw) fail("用法：search <关键词>");
+const hits = allCards().filter(c =>
+[c.title, c.titleEn, c.prompt,...(c.tags || [])].join("\n").toLowerCase().includes(kw.toLowerCase()));
+if (!hits.length) { console.log(`没有找到含「${kw}」的卡片`); break;}
+console.log(`找到 ${hits.length} 张：`);
+for (const c of hits) console.log(`- ${c.title} [${c.id}]（${catName(c.categoryId)}）标签：${(c.tags || []).join("、") || "无"}`);
+break;
+}
+case "show": {
+const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
+console.log(`# ${c.title}${c.titleEn? " / " + c.titleEn: ""}`);
+console.log(`分类：${catName(c.categoryId)}｜来源：${c.source === "preset"? "预置": "自定义"}｜标签：${(c.tags || []).join("、") || "无"}`);
+console.log(`\n${opts.lang === "en" && c.promptEn? c.promptEn: c.prompt}`);
+const vars = extractVars(c.prompt);
+if (vars.length) console.log(`\n变量：${vars.map(v => "{{" + v + "}}").join(" ")}`);
+break;
+}
+case "vars": {
+const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
+const vars = extractVars(c.prompt);
+console.log(vars.length? vars.map(v => "{{" + v + "}}").join("\n"): "（无变量）");
+break;
+}
+case "fill": {
+const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
+let text = opts.lang === "en" && c.promptEn? c.promptEn: c.prompt;
+for (const v of extractVars(text)) {
+if (opts[v]!== undefined) text = text.split("{{" + v + "}}").join(opts[v]);
+}
+console.log(text);
+const left = extractVars(text);
+if (left.length) console.error(`\n[未填变量，保留占位：${left.map(v => "{{" + v + "}}").join(" ")}]`);
+break;
+}
+case "add": {
+if (!opts.title ||!opts.prompt) fail('用法：add --title=标题 --prompt=正文 [--category=分类名或id] [--tags=标签1,标签2]');
+const custom = loadCustom();
+const cat = PRESETS.categories.find(x => x.id === opts.category || x.name === opts.category);
+const card = {
+id: "custom-" + Date.now().toString(36),
+categoryId: cat? cat.id: (opts.category || "custom"),
+title: opts.title, titleEn: opts.titleEn || "",
+prompt: opts.prompt, promptEn: opts.promptEn || "",
+tags: opts.tags? opts.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean): [],
+tagsEn: [], order: 1000 + custom.length,
+createdAt: Date.now(), updatedAt: Date.now(),
+};
+custom.push(card); saveCustom(custom);
+console.log(`已新增自定义卡：${card.title} [${card.id}]（${catName(card.categoryId)}）`);
+break;
+}
+case "edit": {
+const key = pos.join(" "); const custom = loadCustom();
+const c = custom.find(x => x.id === key || x.title === key);
+if (!c) fail(`自定义卡里找不到：${key}（预置卡不可直接改，可 add 一张新的）`);
+if (opts.title) c.title = opts.title;
+if (opts.prompt) c.prompt = opts.prompt;
+if (opts.tags) c.tags = opts.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+if (opts.category) { const cat = PRESETS.categories.find(x => x.id === opts.category || x.name === opts.category); c.categoryId = cat? cat.id: opts.category;}
+c.updatedAt = Date.now(); saveCustom(custom);
+console.log(`已更新：${c.title} [${c.id}]`);
+break;
+}
+case "remove": {
+const key = pos.join(" "); const custom = loadCustom();
+const idx = custom.findIndex(x => x.id === key || x.title === key);
+if (idx < 0) fail(`自定义卡里找不到：${key}（预置卡不可删）`);
+const [gone] = custom.splice(idx, 1); saveCustom(custom);
+console.log(`已删除自定义卡：${gone.title} [${gone.id}]`);
+break;
+}
+case "export": {
+const fmt = (opts.format || "json").toLowerCase();
+const cards = allCards();
+if (fmt === "json") {
+// 与 DSH 插件 exportJson 兼容：{version, exportedAt, categories, cards, deletedCards}
+const data = {
+version: 1, exportedAt: new Date().toISOString(),
+categories: PRESETS.categories.map(c => ({...c, builtin: c.id === "cat_quick"? "quick": "primary"})),
+cards: cards.map(c => ({
+id: c.id, presetId: c.source === "preset"? c.id: undefined,
+categoryId: c.categoryId, title: c.title, titleEn: c.titleEn,
+prompt: c.prompt, promptEn: c.promptEn,
+tags: c.tags || [], badges: c.tags || [], badgesEn: c.tagsEn || [], tagsEn: c.tagsEn || [],
+order: c.order || 0, createdAt: c.createdAt || 0, updatedAt: c.updatedAt || 0,
+})),
+deletedCards: [],
+};
+const out = JSON.stringify(data, null, 2);
+if (opts.out) { writeFileSync(opts.out, out + "\n"); console.log(`已导出 ${cards.length} 张到 ${opts.out}`);}
+else console.log(out);
+} else if (fmt === "md" || fmt === "markdown") {
+// 与 DSH 插件 exportMarkdown 兼容格式
+const lines = ["# PromptBox Export", "{/* promptbox:meta " + JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), locale: "zh"}) + " */}", ""];
+for (const cat of PRESETS.categories) {
+const inCat = cards.filter(c => c.categoryId === cat.id);
+if (!inCat.length) continue;
+lines.push("## 分类：" + cat.name);
+for (const c of inCat) {
+const md = { id: c.id, presetId: c.source === "preset"? c.id: undefined, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags || [], badges: c.tags || [], badgesEn: c.tagsEn || [], tagsEn: c.tagsEn || [], order: c.order || 0};
+const ambiguous = c.prompt.split("\n").some(l =>!l.trim() || /^\*\*|^#/.test(l));
+if (ambiguous) md.prompt = c.prompt;
+lines.push("### " + c.title);
+lines.push("{/* promptbox:card " + JSON.stringify(md).replace(/-->/g, "_ARROW_").replace(/\*\//g, "_STAR_SLASH_") + " */}");
+lines.push("**输入**：\u3010" + c.prompt + "\u3011");
+if (ambiguous) lines.push("<!-- promptbox:end -->");
+lines.push("");
+}
+}
+const others = cards.filter(c => !PRESETS.categories.some(cat => cat.id === c.categoryId));
+if (others.length) {
+lines.push("## 分类：自定义");
+for (const c of others) {
+const md = { id: c.id, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags || [], badges: c.tags || [], order: c.order || 0 };
+const ambiguous = c.prompt.split("\n").some(l => !l.trim() || /^\*\*|^#/.test(l));
+if (ambiguous) md.prompt = c.prompt;
+lines.push("### " + c.title);
+lines.push("{/* promptbox:card " + JSON.stringify(md).replace(/-->/g, "_ARROW_").replace(/\*\//g, "_STAR_SLASH_") + " */}");
+lines.push("**输入**：\u3010" + c.prompt + "\u3011");
+if (ambiguous) lines.push("<!-- promptbox:end -->");
+lines.push("");
+}
+}
+const out = lines.join("\n");
+if (opts.out) { writeFileSync(opts.out, out); console.log(`已导出 ${cards.length} 张到 ${opts.out}`);}
+else console.log(out);
+} else fail("format 只支持 json / md");
+break;
+}
+case "import": {
+const file = pos[0]; if (!file ||!existsSync(file)) fail("用法：import <文件路径>（.json 或.md，DSH 插件导出格式）");
+const text = readFileSync(file, "utf8");
+let incoming = [];
+if (file.endsWith(".json")) {
+let p; try { p = JSON.parse(text);} catch { fail("JSON 解析失败");}
+if (!Array.isArray(p.cards)) fail("不是 PromptBox JSON 格式（缺 cards 数组）");
+incoming = p.cards;
+} else {
+// Markdown：解析 ## 分类：/ ### 标题 / promptbox:card 元数据 / **输入**：
+let cat = null, cur = null;
+for (const line of text.split("\n")) {
+if (line.startsWith("## 分类：")) { cat = line.slice(6).trim(); cur = null; continue;}
+if (line.startsWith("### ")) { cur = { title: line.slice(4).trim(), categoryName: cat, prompt: "", tags: []}; incoming.push(cur); continue;}
+if (!cur) continue;
+const m = line.match(/promptbox:card\s+([\s\S]*?)\s*\*\//);
+if (m) { try { const md = JSON.parse(m[1].replace(/_ARROW_/g, "-->").replace(/_STAR_SLASH_/g, "*/")); Object.assign(cur, { id: md.id, presetId: md.presetId, titleEn: md.titleEn, promptEn: md.promptEn, tags: md.tags || md.badges || [], prompt: typeof md.prompt === "string"? md.prompt: cur.prompt});} catch {} continue;}
+if (line.startsWith("**输入**：\u3010") && !cur.prompt) {
+          const rest = line.slice(8);
+          cur.prompt = rest.endsWith("\u3011") ? rest.slice(0, -1) : rest;
+          cur._open = !rest.endsWith("\u3011");
+          continue;
+        }
+        if (cur._open) {
+if (line.includes("promptbox:end") || line === "") { cur._open = false; continue;}
+cur.prompt += "\n" + (line.endsWith("】")? line.slice(0, -1): line);
+if (line.endsWith("】")) cur._open = false;
+}
+}
+}
+const custom = loadCustom();
+const presetIds = new Set(PRESETS.cards.map(c => c.id));
+let added = 0, skipped = 0;
+for (const c of incoming) {
+if (!c.title ||!c.prompt) { skipped++; continue;}
+if (c.presetId && presetIds.has(c.presetId)) { skipped++; continue;} // 预置已有，不重复导入
+if (custom.some(x => x.title === c.title && x.prompt === c.prompt)) { skipped++; continue;}
+const cat = PRESETS.categories.find(x => x.id === c.categoryId || x.name === c.categoryName);
+custom.push({
+id: "custom-" + Date.now().toString(36) + "-" + added,
+categoryId: cat? cat.id: "custom",
+title: c.title, titleEn: c.titleEn || "",
+prompt: c.prompt, promptEn: c.promptEn || "",
+tags: c.tags || c.badges || [], tagsEn: c.tagsEn || c.badgesEn || [],
+order: 1000 + custom.length, createdAt: Date.now(), updatedAt: Date.now(),
+});
+added++;
+}
+saveCustom(custom);
+console.log(`导入完成：新增自定义卡 ${added} 张，跳过 ${skipped} 张（预置已有/重复/无正文）`);
+break;
+}
+default:
+console.log(`PromptBox skill CLI
+用法：node scripts/promptbox.mjs <命令>
+list 按分类列全部卡片
+search <关键词> 搜标题/标签/正文
+show <标题或id> [--lang=en] 看卡片全文
+vars <标题或id> 列 {{变量}}
+fill <标题或id> --变量=值... 输出填好的提示词（未填保留占位）
+add --title= --prompt= [--category=] [--tags=a,b] 新增自定义卡
+edit <标题或id> --title=/--prompt=/--tags= 改自定义卡
+remove <标题或id> 删自定义卡
+export [--format=json|md] [--out=文件] 导出（DSH 插件兼容格式）
+import <文件> 导入 DSH 插件导出的 json/md`);
+}
