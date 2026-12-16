@@ -2,6 +2,12 @@
 
 本文件记录 PromptBox 的重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Added
+
+- **邮件排查文档**：新增 `docs/mail-troubleshooting.md`（分层排查：失败分类→探活四分类→复制诊断看 attempts/stage→SMTP 配置配对→自动备份退避；明确探活通≠发送通、不要反复试配置），中英 README 邮件章节链入。纯文档，不升版本号。
+
 ## [3.2.3] - 2026-12-16
 
 ### Added
