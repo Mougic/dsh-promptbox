@@ -39,8 +39,11 @@ export type { PanelLocale };
 export const IMAGE_PROMPTS_URL = "https://prompt.newzone.top/zh";
 /** 检查更新外链（GitHub Releases） */
 export const RELEASES_URL = "https://github.com/Mougic/dsh-promptbox/releases";
+/** 独立仓（浏览器扩展单独开源，与原仓同版本同步） */
+export const STANDALONE_REPO_URL = "https://github.com/Mougic/promptbox-browser";
+export const ORIGINAL_REPO_URL = "https://github.com/Mougic/dsh-promptbox";
 /** 关于页展示版本（与本轮面板功能对应；manifest/package 版本由发版流程统一升） */
-export const PANEL_VERSION = "3.2.3";
+export const PANEL_VERSION = "3.3.0";
 
 // ---------- SVG 线性图标（替 emoji/文字，currentColor 跟随主题） ----------
 const ICON_PATHS: Record<string, string> = {
@@ -71,6 +74,21 @@ export interface ViewOpts {
 
 function localeOf(opts?: ViewOpts): PanelLocale {
   return opts?.locale === "en" ? "en" : "zh";
+}
+
+/**
+ * 子界面统一标题栏（面板内切换、不居中弹窗）：左返回（逐级）、中标题、右 X（退出整个插件）。
+ * 整行标题栏为下拉关闭热区（grab 条视觉不变，热区扩到标题栏全宽约 44px 高）；
+ * 返回/X 按钮区不触发下拉（panel.ts 手势层排除按钮）。
+ */
+export function sheetHeadHtml(titleHtml: string, locale: PanelLocale): string {
+  const t = panelT(locale);
+  return `<div class="pb-sheet-grab" aria-hidden="true"></div>
+    <div class="pb-sheet-title pb-sheet-head">
+      <button class="pb-sheet-back" data-action="back" aria-label="${escapeHtml(t("back"))}">‹ ${escapeHtml(t("back"))}</button>
+      <span class="pb-sheet-title-text">${titleHtml}</span>
+      <button class="pb-sheet-close" data-action="close-panel" aria-label="${escapeHtml(t("close"))}" title="${escapeHtml(t("close"))}">✕</button>
+    </div>`;
 }
 
 // ---------- 自定义下拉（替原生 select 的可见部分） ----------
@@ -303,7 +321,8 @@ export interface CardListOptions extends ViewOpts {
 }
 
 /**
- * 卡片列表：标题/徽标/标签/正文预览 + 填入/追加/预览/收藏/编辑。
+ * 卡片列表：标题/徽标/标签/正文预览 + 预览/收藏/编辑。单击卡片即填入
+ * （有变量进变量界面、无变量直接填入，v3.3 删旧填入/追加按钮；追加在变量/预览底部）。
  * 外层 .pb-swipe 承载滑动操作背景（右滑露收藏、左滑露编辑/删除），
  * 位移与执行判定在 panel.ts，纯判定函数见 swipeOutcome。
  */
@@ -311,29 +330,31 @@ export function cardListHtml(state: any, cards: any[], opts: CardListOptions): s
   const locale = localeOf(opts);
   const t = panelT(locale);
   if (!cards.length) return `<div class="pb-empty">${escapeHtml(t("emptyCards"))}</div>`;
+  // 热点优化：源卡索引一次建成，本地化标题/正文只传 [卡, 源卡]，
+  // 避免每卡在全库线性查找（500 卡渲染 O(n²)→O(n)）。
+  const byId = new Map<string, any>((state.cards || []).map((c: any) => [c.id, c]));
+  const scopeOf = (c: any) => (c.sourceCardId && byId.has(c.sourceCardId) ? [c, byId.get(c.sourceCardId)] : [c]);
   return cards
     .map((c: any) => {
       const fav = c.categoryId === "cat_quick" || opts.favoriteIds.has(c.id);
       const badges = [...cardBadges(c, locale), ...cardTags(c, locale, state.categories)].slice(0, 4);
-      const title = cardTitle(c, locale, state.cards);
+      const title = cardTitle(c, locale, scopeOf(c));
       const selected = Boolean(opts.selectedIds?.has(c.id));
-      return `<div class="pb-swipe" data-id="${escapeHtml(c.id)}">
-        <div class="pb-swipe-bg pb-swipe-left"><button class="pb-swipe-action fav" data-action="favorite" data-id="${escapeHtml(c.id)}">${iconSvg("heart", 16)}<span>${escapeHtml(fav ? t("unfavorite") : t("favorite"))}</span></button></div>
-        <div class="pb-swipe-bg pb-swipe-right"><button class="pb-swipe-action edit" data-action="edit" data-id="${escapeHtml(c.id)}">${iconSvg("pencil", 16)}<span>${escapeHtml(t("edit"))}</span></button><button class="pb-swipe-action danger" data-action="delete" data-id="${escapeHtml(c.id)}">${iconSvg("trash", 16)}<span>${escapeHtml(t("delete"))}</span></button></div>
-        <div class="pb-card${selected ? " is-selected" : ""}" data-id="${escapeHtml(c.id)}">
+      const eid = escapeHtml(c.id); // 热点：同卡 id 转义一次复用（原每卡 9 次）
+      const etitle = escapeHtml(title);
+      return `<div class="pb-swipe" data-id="${eid}">
+        <div class="pb-swipe-bg pb-swipe-left"><button class="pb-swipe-action fav" data-action="favorite" data-id="${eid}">${iconSvg("heart", 16)}<span>${escapeHtml(fav ? t("unfavorite") : t("favorite"))}</span></button></div>
+        <div class="pb-swipe-bg pb-swipe-right"><button class="pb-swipe-action edit" data-action="edit" data-id="${eid}">${iconSvg("pencil", 16)}<span>${escapeHtml(t("edit"))}</span></button><button class="pb-swipe-action danger" data-action="delete" data-id="${eid}">${iconSvg("trash", 16)}<span>${escapeHtml(t("delete"))}</span></button></div>
+        <div class="pb-card${selected ? " is-selected" : ""}" data-id="${eid}">
         <div class="pb-card-head">
-          ${opts.batchMode ? `<input type="checkbox" class="pb-batch-check" data-action="batch-toggle" data-id="${escapeHtml(c.id)}" aria-label="${escapeHtml(t("selectCard"))}"${selected ? " checked" : ""}>` : ""}
-          <button class="pb-card-title" data-action="${opts.batchMode ? "batch-toggle" : "fill"}" data-id="${escapeHtml(c.id)}" title="${escapeHtml(title)}">${escapeHtml(title)}</button>
-          <button class="pb-icon${fav ? " fav" : ""}" data-action="favorite" data-id="${escapeHtml(c.id)}" title="${escapeHtml(fav ? t("unfavorite") : t("favorite"))}">${fav ? "♥" : "♡"}</button>
-          <button class="pb-icon" data-action="preview" data-id="${escapeHtml(c.id)}" title="${escapeHtml(t("preview"))}" aria-label="${escapeHtml(t("preview"))}">${iconSvg("eye", 16)}</button>
-          <button class="pb-icon" data-action="edit" data-id="${escapeHtml(c.id)}" title="${escapeHtml(t("edit"))}" aria-label="${escapeHtml(t("edit"))}">${iconSvg("pencil", 14)}</button>
+          ${opts.batchMode ? `<input type="checkbox" class="pb-batch-check" data-action="batch-toggle" data-id="${eid}" aria-label="${escapeHtml(t("selectCard"))}"${selected ? " checked" : ""}>` : ""}
+          <button class="pb-card-title" data-action="${opts.batchMode ? "batch-toggle" : "fill"}" data-id="${eid}" title="${etitle}">${etitle}</button>
+          <button class="pb-icon${fav ? " fav" : ""}" data-action="favorite" data-id="${eid}" title="${escapeHtml(fav ? t("unfavorite") : t("favorite"))}">${fav ? "♥" : "♡"}</button>
+          <button class="pb-icon" data-action="preview" data-id="${eid}" title="${escapeHtml(t("preview"))}" aria-label="${escapeHtml(t("preview"))}">${iconSvg("eye", 16)}</button>
+          <button class="pb-icon" data-action="edit" data-id="${eid}" title="${escapeHtml(t("edit"))}" aria-label="${escapeHtml(t("edit"))}">${iconSvg("pencil", 14)}</button>
         </div>
         ${badges.length ? `<div class="pb-badges">${badges.map((b: string) => `<span class="pb-badge">${escapeHtml(b)}</span>`).join("")}</div>` : ""}
-        <div class="pb-card-body">${escapeHtml(previewText(localizedCardPrompt(c, locale, state.cards), 140))}</div>
-        <div class="pb-card-actions">
-          <button class="pb-btn primary" data-action="fill" data-id="${escapeHtml(c.id)}">${escapeHtml(opts.insertLabel)}</button>
-          <button class="pb-btn" data-action="append" data-id="${escapeHtml(c.id)}">${escapeHtml(t("append"))}</button>
-        </div>
+        <div class="pb-card-body" data-action="${opts.batchMode ? "batch-toggle" : "fill"}" data-id="${eid}">${escapeHtml(previewText(localizedCardPrompt(c, locale, scopeOf(c)), 140))}</div>
         </div>
       </div>`;
     })
@@ -394,14 +415,12 @@ export function variableFormHtml(
     })
     .join("");
   return `<div class="pb-sheet" data-sheet="vars">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(t("fillVars", { title: opts.title || card.title }))}</div>
+    ${sheetHeadHtml(escapeHtml(t("fillVars", { title: opts.title || card.title })), locale)}
     ${fields}
     <div class="pb-note">${escapeHtml(t("macroNote"))}</div>
     <div class="pb-var-preview-label">${escapeHtml(t("insertPreview"))}</div>
     <div class="pb-var-preview" data-var-preview aria-live="polite">${variablePreviewHtml(prompt, initialVarValues(specs, remembered))}</div>
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("back"))}</button>
       <button class="pb-btn" data-action="fill-raw" data-id="${escapeHtml(card.id)}">${escapeHtml(t("fillRaw"))}</button>
       <button class="pb-btn" data-action="vars-append" data-id="${escapeHtml(card.id)}">${escapeHtml(t("append"))}</button>
       <button class="pb-btn primary" data-action="vars-fill" data-id="${escapeHtml(card.id)}">${escapeHtml(opts.insertLabel || (locale === "en" ? "Insert" : "填入"))}</button>
@@ -431,8 +450,7 @@ export function previewHtml(state: any, card: any, insertLabel: string, opts: Pr
   const radio = (value: string, label: string, checked: boolean) =>
     `<label class="pb-save-option${checked ? " is-checked" : ""}"><input type="radio" name="pb-preview-save" value="${value}"${checked ? " checked" : ""}><span>${escapeHtml(label)}</span></label>`;
   return `<div class="pb-sheet" data-sheet="preview">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(cardTitle(card, locale, state.cards))}<span class="pb-dirty-dot" data-preview-dirty title="${escapeHtml(t("previewDirty"))}"${dirty ? "" : " hidden"}></span></div>
+    ${sheetHeadHtml(`${escapeHtml(cardTitle(card, locale, state.cards))}<span class="pb-dirty-dot" data-preview-dirty title="${escapeHtml(t("previewDirty"))}"${dirty ? "" : " hidden"}></span>`, locale)}
     <textarea class="pb-preview-edit" id="pb-preview-text" rows="10" aria-label="${escapeHtml(t("fieldPrompt"))}">${escapeHtml(draft)}</textarea>
     <div class="pb-save-modes" data-preview-save-modes${dirty ? "" : " hidden"}>
       ${radio("once", t("previewSaveOnce"), true)}
@@ -440,7 +458,6 @@ export function previewHtml(state: any, card: any, insertLabel: string, opts: Pr
       ${radio("saveAs", t("previewSaveAs"), false)}
     </div>
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("cancel"))}</button>
       <button class="pb-btn" data-action="edit" data-id="${escapeHtml(card.id)}">${escapeHtml(t("edit"))}</button>
       <button class="pb-btn${appendPrimary ? " primary" : ""}" data-action="preview-append" data-id="${escapeHtml(card.id)}">${escapeHtml(t("append"))}</button>
       <button class="pb-btn${appendPrimary ? "" : " primary"}" data-action="preview-replace" data-id="${escapeHtml(card.id)}">${escapeHtml(insertLabel)}</button>
@@ -468,8 +485,7 @@ export function editorHtml(state: any, card: any | null, opts: EditorOpts = {}):
   const title = opts.prefill?.title ?? (card ? cardTitle(card, locale, state.cards) : "");
   const prompt = opts.prefill?.prompt ?? (card ? localizedCardPrompt(card, locale, state.cards) : "");
   return `<div class="pb-sheet" data-sheet="editor">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(card ? t("editCard") : t("newCardTitle"))}</div>
+    ${sheetHeadHtml(escapeHtml(card ? t("editCard") : t("newCardTitle")), locale)}
     <label class="pb-field"><span>${escapeHtml(t("fieldTitle"))}</span><input id="pb-edit-title" value="${escapeHtml(title)}" placeholder="${escapeHtml(t("titleRequired"))}"></label>
     <div class="pb-field"><span>${escapeHtml(t("fieldCategory"))}</span>${dropdownHtml({ id: "pb-edit-category", value: categoryValue, options: catOptions })}</div>
     <label class="pb-field"><span>${escapeHtml(t("fieldTags"))}</span><input id="pb-edit-tags" value="${escapeHtml((card ? cardTags(card, locale, state.categories) : []).join(", "))}" placeholder="${escapeHtml(t("tagsPlaceholder"))}"></label>
@@ -488,7 +504,6 @@ export function editorHtml(state: any, card: any | null, opts: EditorOpts = {}):
       ],
     })}</div>
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("cancel"))}</button>
       ${card ? `<button class="pb-btn danger" data-action="delete" data-id="${escapeHtml(card.id)}">${escapeHtml(t("delete"))}</button>` : ""}
       <button class="pb-btn primary" data-action="save" data-id="${escapeHtml(card?.id || "")}">${escapeHtml(t("save"))}</button>
     </div>
@@ -528,8 +543,7 @@ export function categoryEditorHtml(state: any, cat: any | null, opts: CategoryEd
   const isPreset = cat?.builtin === "primary";
   const title = cat ? t("editCategory") : opts.parentId ? t("newSubCategoryTitle") : t("newCategoryTitle");
   return `<div class="pb-sheet" data-sheet="category-editor">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(title)}</div>
+    ${sheetHeadHtml(escapeHtml(title), locale)}
     <label class="pb-field"><span>${escapeHtml(t("fieldCatName"))}</span><input id="pb-cat-name" value="${escapeHtml(cat ? categoryName(cat, locale) : "")}" placeholder="${escapeHtml(t("titleRequired"))}"></label>
     <div class="pb-field"><span>${escapeHtml(t("fieldParent"))}</span>${
       isPreset
@@ -539,7 +553,6 @@ export function categoryEditorHtml(state: any, cat: any | null, opts: CategoryEd
     <label class="pb-field"><span>${escapeHtml(t("fieldCatUrl"))}</span><input id="pb-cat-url" value="${escapeHtml(cat?.url || "")}" placeholder="${escapeHtml(t("catUrlPlaceholder"))}"></label>
     <div class="pb-form-error" data-cat-error hidden></div>
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("cancel"))}</button>
       ${cat && categoryDeletable(cat) ? `<button class="pb-btn danger" data-action="cat-delete" data-id="${escapeHtml(cat.id)}">${escapeHtml(t("delete"))}</button>` : ""}
       <button class="pb-btn primary" data-action="cat-save" data-id="${escapeHtml(cat?.id || "")}">${escapeHtml(t("save"))}</button>
     </div>
@@ -555,15 +568,13 @@ export function categoryPickerHtml(
   const t = panelT(locale);
   const options = categorySelectOptions(state, locale).map((o) => ({ value: o.value, label: o.label }));
   return `<div class="pb-sheet" data-sheet="category-picker">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(opts.title)}</div>
+    ${sheetHeadHtml(escapeHtml(opts.title), locale)}
     <div class="pb-field"><span>${escapeHtml(t("fieldCategory"))}</span>${dropdownHtml({
       id: "pb-pick-category",
       value: opts.currentCategoryId || options[0]?.value || "",
       options,
     })}</div>
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("cancel"))}</button>
       <button class="pb-btn primary" data-action="${escapeHtml(opts.confirmAction)}" data-id="${escapeHtml(opts.cardId || "")}">${escapeHtml(t("confirmMove"))}</button>
     </div>
   </div>`;
@@ -590,12 +601,10 @@ export function recentDeletedHtml(state: any, opts: ViewOpts & { now?: number } 
         .join("")
     : `<div class="pb-empty">${escapeHtml(t("emptyDeleted"))}</div>`;
   return `<div class="pb-sheet" data-sheet="recent-deleted">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(t("recentDeleted"))}</div>
+    ${sheetHeadHtml(escapeHtml(t("recentDeleted")), locale)}
     <div class="pb-note">${escapeHtml(t("deletedNote"))}</div>
     ${rows}
     <div class="pb-sheet-actions">
-      <button class="pb-btn" data-action="back">${escapeHtml(t("back"))}</button>
       ${deleted.length ? `<button class="pb-btn danger" data-action="clear-deleted">${escapeHtml(t("clearDeleted"))}</button>` : ""}
     </div>
   </div>`;
@@ -605,9 +614,24 @@ export interface SettingsOpts extends ViewOpts {
   bookmarksHidden?: boolean;
   snapshots?: Array<{ id: string; at: number }>;
   version?: string;
+  /** 通用：点击外部关闭 */
+  closeOnOutside?: boolean;
+  /** 外观：入口形态 */
+  entryMode?: "icon-text" | "icon-only";
+  /** 站点：默认 7 站点开关状态 */
+  sites?: Array<{ id: string; name: string; enabled: boolean }>;
+  /** 站点：已授权自定义域名 */
+  customSites?: string[];
+  /** 当前页面主机名（可「在当前网站启用」时给出） */
+  currentHost?: string;
+  /** 自定义域名输入框预填（授权页跳转带入） */
+  prefillCustomHost?: string;
 }
 
-/** 设置 sheet：语言 / 收藏夹区隐藏 / 数据（导入导出/收藏夹导入/备份/邮件替代说明）/ 关于 */
+/**
+ * 设置 sheet 五组（每项只出现一次）：通用 / 外观 / 站点 / 数据与备份 / 关于。
+ * 数据功能唯一入口在此（主界面底部导入导出按钮已删，消除重叠）。
+ */
 export function settingsHtml(opts: SettingsOpts = {}): string {
   const locale = localeOf(opts);
   const t = panelT(locale);
@@ -626,37 +650,86 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
     : `<div class="pb-note">${escapeHtml(t("backupEmpty"))}</div>`;
   const langOption = (value: PanelLocale, label: string) =>
     `<button class="pb-segment${locale === value ? " is-active" : ""}" data-action="set-locale" data-locale="${value}" aria-pressed="${locale === value}">${escapeHtml(label)}</button>`;
+  const switchHtml = (action: string, on: boolean, label: string, id = "") =>
+    `<button class="pb-switch${on ? " is-on" : ""}" data-action="${action}"${id ? ` data-id="${escapeHtml(id)}"` : ""} role="switch" aria-checked="${on}" aria-label="${escapeHtml(label)}"><span class="pb-switch-knob"></span></button>`;
+  const entryMode = opts.entryMode === "icon-only" ? "icon-only" : "icon-text";
+  const entryOption = (value: string, label: string) =>
+    `<button class="pb-segment${entryMode === value ? " is-active" : ""}" data-action="set-entry-mode" data-mode="${value}" aria-pressed="${entryMode === value}">${escapeHtml(label)}</button>`;
+  const siteRows = (opts.sites || [])
+    .map(
+      (site) => `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(site.name)}</span>
+        ${switchHtml("toggle-site", site.enabled, site.name, site.id)}
+      </div>`,
+    )
+    .join("");
+  const customRows = (opts.customSites || [])
+    .map(
+      (host) => `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(host)}</span>
+        <button class="pb-btn danger" data-action="remove-custom-site" data-id="${escapeHtml(host)}">${escapeHtml(t("removeSite"))}</button>
+      </div>`,
+    )
+    .join("");
   return `<div class="pb-sheet" data-sheet="settings">
-    <div class="pb-sheet-grab" aria-hidden="true"></div>
-    <div class="pb-sheet-title">${escapeHtml(t("settingsTitle"))}</div>
-    <div class="pb-setting-section">${escapeHtml(t("language"))}</div>
+    ${sheetHeadHtml(escapeHtml(t("settingsTitle")), locale)}
+    <div class="pb-setting-section">${escapeHtml(t("generalSection"))}</div>
+    <div class="pb-note">${escapeHtml(t("language"))}</div>
     <div class="pb-segmented">${langOption("zh", t("langZh"))}${langOption("en", t("langEn"))}</div>
     <div class="pb-setting-row">
       <span class="pb-setting-label">${escapeHtml(t("hideBookmarks"))}</span>
-      <button class="pb-switch${opts.bookmarksHidden ? " is-on" : ""}" data-action="toggle-bookmarks-hidden" role="switch" aria-checked="${Boolean(opts.bookmarksHidden)}" aria-label="${escapeHtml(t("hideBookmarks"))}"><span class="pb-switch-knob"></span></button>
+      ${switchHtml("toggle-bookmarks-hidden", Boolean(opts.bookmarksHidden), t("hideBookmarks"))}
     </div>
-    <div class="pb-setting-section">${escapeHtml(t("dataSection"))}</div>
+    <div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("closeOnOutside"))}</span>
+      ${switchHtml("toggle-close-outside", opts.closeOnOutside !== false, t("closeOnOutside"))}
+    </div>
+    <div class="pb-note">${escapeHtml(t("escNote"))}</div>
+    <div class="pb-setting-section">${escapeHtml(t("appearanceSection"))}</div>
+    <div class="pb-note">${escapeHtml(t("entryModeLabel"))}</div>
+    <div class="pb-segmented">${entryOption("icon-text", t("entryIconText"))}${entryOption("icon-only", t("entryIconOnly"))}</div>
+    <div class="pb-setting-actions">
+      <button class="pb-btn" data-action="reset-entry-position">${escapeHtml(t("resetEntryPosition"))}</button>
+    </div>
+    <div class="pb-note">${escapeHtml(t("darkFollowNote"))}</div>
+    <div class="pb-setting-section">${escapeHtml(t("sitesSection"))}</div>
+    ${siteRows}
+    <div class="pb-note">${escapeHtml(t("customSitesLabel"))}</div>
+    ${customRows}
+    <div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-custom-host" value="${escapeHtml(opts.prefillCustomHost || "")}" placeholder="${escapeHtml(t("customSitePlaceholder"))}" aria-label="${escapeHtml(t("customSitesLabel"))}">
+      <button class="pb-btn primary" data-action="add-custom-site">${escapeHtml(t("addCustomSite"))}</button>
+    </div>
+    ${opts.currentHost ? `<div class="pb-setting-actions"><button class="pb-btn" data-action="add-current-site" data-id="${escapeHtml(opts.currentHost)}">${escapeHtml(t("addCurrentSite"))}（${escapeHtml(opts.currentHost)}）</button></div>` : ""}
+    <div class="pb-note">${escapeHtml(t("customSiteNote"))} ${escapeHtml(t("firefoxSiteNote"))}</div>
+    <div class="pb-setting-section">${escapeHtml(t("dataBackupSection"))}</div>
     <div class="pb-setting-actions">
       <button class="pb-btn" data-action="import">${escapeHtml(t("import"))}</button>
       <button class="pb-btn" data-action="export-md">${escapeHtml(t("exportMd"))}</button>
       <button class="pb-btn" data-action="export-json">${escapeHtml(t("exportJson"))}</button>
       <button class="pb-btn" data-action="import-bookmarks">${escapeHtml(t("importBookmarks"))}</button>
+      <button class="pb-btn" data-action="mail-export">${escapeHtml(t("mailExport"))}</button>
     </div>
-    <div class="pb-setting-section">${escapeHtml(t("backupSection"))}</div>
+    <div class="pb-note">${escapeHtml(t("mailExportNote"))}</div>
+    <div class="pb-note">${escapeHtml(t("backupSection"))}</div>
     ${snapshotRows}
     <div class="pb-setting-actions">
       <button class="pb-btn" data-action="backup-now">${escapeHtml(t("backupNow"))}</button>
     </div>
-    <div class="pb-note">${escapeHtml(t("mailBackupNote"))}</div>
+    <div class="pb-note">${escapeHtml(t("dangerSection"))}</div>
+    <div class="pb-setting-actions">
+      <button class="pb-btn danger" data-action="clear-user-cards">${escapeHtml(t("clearUserCards"))}</button>
+      <button class="pb-btn danger" data-action="reset-ext-prefs">${escapeHtml(t("resetExtPrefs"))}</button>
+    </div>
     <div class="pb-setting-section">${escapeHtml(t("aboutSection"))}</div>
     <div class="pb-setting-row"><span class="pb-setting-label">PromptBox · ${escapeHtml(t("version", { version: opts.version || PANEL_VERSION }))}</span></div>
     <div class="pb-setting-actions">
+      <a class="pb-btn pb-btn-link" href="${STANDALONE_REPO_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("standaloneRepo"))} ${iconSvg("external", 12)}</a>
+      <a class="pb-btn pb-btn-link" href="${ORIGINAL_REPO_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("originalRepo"))} ${iconSvg("external", 12)}</a>
       <a class="pb-btn pb-btn-link" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("checkUpdate"))}</a>
       <a class="pb-btn pb-btn-link" href="${IMAGE_PROMPTS_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("imagePrompts"))} ${iconSvg("external", 12)}</a>
     </div>
-    <div class="pb-sheet-actions">
-      <button class="pb-btn primary" data-action="back">${escapeHtml(t("back"))}</button>
-    </div>
+    <div class="pb-note">${escapeHtml(t("permissionNote"))}</div>
   </div>`;
 }
 
@@ -690,6 +763,10 @@ export function variablePreviewHtml(
     const inner = String(raw).trim();
     if (inner === "$date" || inner === "$time") {
       return escapeHtml(macroValue(inner === "$date" ? "date" : "time", now));
+    }
+    if (inner === "$selection") {
+      // 预览时无选区上下文：占位高亮标示填入时带入页面选中文本
+      return `<mark class="pb-var-unfilled">{{$selection}}</mark>`;
     }
     const name = inner.split(/[=\[]/)[0].trim();
     const spec = specs.get(name);

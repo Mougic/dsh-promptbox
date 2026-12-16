@@ -154,6 +154,7 @@ export function resolvePreviewSaveMode(dirty: boolean, selected: PreviewSaveMode
 //   {{变量=默认值}}             带默认值，弹窗预填（默认值可含 = 与 |）
 //   {{变量=[选项1|选项2]}}      单选，弹窗下拉（默认选第一项）
 //   {{$date}} / {{$time}}      系统宏，自动填当前日期/时间，永不弹窗
+//   {{$selection}}             选区宏，填入时自动带页面选中文本（无选区为空串），永不弹窗
 const VARIABLE_RE = /\{\{([^{}]*)\}\}/g;
 
 export interface VariableSpec {
@@ -164,15 +165,15 @@ export interface VariableSpec {
   /** choice 变量的选项（{{变量=[a|b]}}），至少一项 */
   options?: string[];
   /** macro 变量的宏名 */
-  macro?: "date" | "time";
+  macro?: "date" | "time" | "selection";
 }
 
 /** 解析单个占位符内部文本；空名返回 null */
 function parseVariableRaw(raw: string): VariableSpec | null {
   const text = String(raw || "").trim();
   if (!text) return null;
-  if (text === "$date" || text === "$time") {
-    return { name: text, kind: "macro", macro: text === "$date" ? "date" : "time" };
+  if (text === "$date" || text === "$time" || text === "$selection") {
+    return { name: text, kind: "macro", macro: text.slice(1) as "date" | "time" | "selection" };
   }
   const eq = text.indexOf("=");
   if (eq > 0) {
@@ -228,7 +229,8 @@ export function extractVariables(prompt: string): string[] {
 }
 
 /** 系统宏取值：$date=YYYY-MM-DD，$time=HH:mm（本地时间，24 小时制） */
-export function macroValue(macro: "date" | "time", now: Date = new Date()): string {
+export function macroValue(macro: "date" | "time" | "selection", now: Date = new Date(), selection = ""): string {
+  if (macro === "selection") return String(selection ?? "");
   const p = (n: number) => String(n).padStart(2, "0");
   return macro === "date"
     ? `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
@@ -236,10 +238,10 @@ export function macroValue(macro: "date" | "time", now: Date = new Date()): stri
 }
 
 /** 只替换系统宏，其余占位符原样保留（手动填写关闭时也生效） */
-export function applySystemMacros(prompt: string, now: Date = new Date()): string {
+export function applySystemMacros(prompt: string, now: Date = new Date(), selection = ""): string {
   return String(prompt || "").replace(VARIABLE_RE, (whole, raw: string) => {
     const spec = parseVariableRaw(raw);
-    return spec?.kind === "macro" && spec.macro ? macroValue(spec.macro, now) : whole;
+    return spec?.kind === "macro" && spec.macro ? macroValue(spec.macro, now, selection) : whole;
   });
 }
 
@@ -252,12 +254,13 @@ export function fillVariables(
   prompt: string,
   values: Record<string, string>,
   now: Date = new Date(),
+  selection = "",
 ): string {
   const specs = new Map(parseVariables(prompt).map((v) => [v.name, v]));
   return String(prompt || "").replace(VARIABLE_RE, (whole, raw: string) => {
     const spec = parseVariableRaw(raw);
     if (!spec) return whole;
-    if (spec.kind === "macro" && spec.macro) return macroValue(spec.macro, now);
+    if (spec.kind === "macro" && spec.macro) return macroValue(spec.macro, now, selection);
     if (Object.prototype.hasOwnProperty.call(values, spec.name)) {
       return String(values[spec.name] ?? "");
     }

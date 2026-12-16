@@ -148,3 +148,22 @@ export function adapterForHost(hostname: string): SiteAdapter | null {
   }
   return null;
 }
+
+/** 自定义站点通用适配器：通用输入框探测（textarea/contenteditable），找不到走剪贴板兜底 */
+export function genericAdapter(hostname: string): SiteAdapter {
+  return {
+    id: "custom",
+    name: hostname,
+    hosts: [hostname],
+    matches: [`https://${hostname}/*`],
+    composerSelectors: [
+      'div[contenteditable="true"]',
+      "textarea",
+      'input[type="text"]',
+    ],
+    anchorSelectors: ["textarea", 'div[contenteditable="true"]'],
+    injectPosition: "floating",
+    eventMode: "generic",
+    notes: "用户授权的自定义站点：通用探测填入，找不到输入框时剪贴板兜底。",
+  };
+}

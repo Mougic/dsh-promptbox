@@ -45,10 +45,18 @@ function manifestFor(browser) {
       default_popup: "popup.html",
       default_icon: { 16: "icons/icon16.png", 32: "icons/icon32.png" },
     },
-    // 权限最小化：storage + contextMenus（页面右键存卡）+ 7 站点 host 权限；
-    // 不申请 tabs/cookies/activeTab/scripting 等。background 为最小脚本，
-    // 只注册/处理「存为提示词卡片」右键菜单（contextMenus 只能在 background 用）。
-    permissions: ["storage", "contextMenus"],
+    // 权限最小化：storage + contextMenus（页面右键存卡）+ scripting
+    // （仅动态注册用户授权的自定义站点）+ 7 站点 host 权限；
+    // 任意站点走 optional_host_permissions，用户主动申请才授予，
+    // 不预申请 <all_urls>/tabs/cookies/activeTab。
+    permissions: ["storage", "contextMenus", "scripting"],
+    optional_host_permissions: ["https://*/*"],
+    commands: {
+      "toggle-panel": {
+        suggested_key: { default: "Alt+Shift+P" },
+        description: "唤起/关闭 PromptBox 面板",
+      },
+    },
     background:
       browser === "firefox"
         ? { scripts: ["background.js"] } // Firefox MV3 event page

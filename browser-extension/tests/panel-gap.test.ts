@@ -105,10 +105,22 @@ test("预览三选一与最近删除剩余天数渲染", () => {
   assert.ok(deleted.includes("90") || deleted.includes("剩余"));
 });
 
-test("设置页：语言/数据/关于分组与邮件替代说明", () => {
-  const html = settingsHtml({ locale: "zh", snapshots: [] } as any);
-  assert.ok(html.includes("语言"));
+test("设置页：五组（通用/外观/站点/数据与备份/关于）+ 邮件导出 + 双仓链接", () => {
+  const html = settingsHtml({
+    locale: "zh",
+    snapshots: [],
+    sites: [{ id: "chatgpt", name: "ChatGPT", enabled: true }],
+    customSites: ["example.com"],
+  } as any);
+  for (const group of ["通用", "外观", "站点", "数据与备份", "关于"]) {
+    assert.ok(html.includes(group), `缺分组 ${group}`);
+  }
   assert.ok(html.includes("English"));
-  assert.ok(html.includes("3.2.3"));
+  assert.ok(html.includes("3.3.0"));
   assert.ok(html.includes("releases"));
+  assert.ok(html.includes("promptbox-browser"), "关于应链独立仓");
+  assert.ok(html.includes('data-action="mail-export"'));
+  assert.ok(html.includes("example.com"));
+  // 每项只出现一次（去重）：导入按钮唯一
+  assert.equal(html.split('data-action="import"').length - 1, 1);
 });

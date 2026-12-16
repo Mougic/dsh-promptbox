@@ -70,6 +70,19 @@ import {
   parseImportFile,
 } from "./transfer-ext.ts";
 import type { InsertOutcome } from "./inject.ts";
+import { SITE_ADAPTERS } from "./sites.ts";
+import {
+  addCustomSite,
+  buildMailto,
+  escAction,
+  loadExtPrefs,
+  normalizeHostname,
+  removeCustomSite,
+  saveExtPrefs,
+  toggleSiteDisabled,
+  type EntryMode,
+  type ExtPrefs,
+} from "./ext-prefs.ts";
 
 export interface PanelHost {
   /** 主操作文案：content script 为「填入」，popup 为「复制」 */
@@ -78,6 +91,23 @@ export interface PanelHost {
   onInsert(text: string, mode: "replace" | "append", card: any): Promise<InsertOutcome>;
   /** 填入成功后请求关闭面板（content script 浮层用；popup 可忽略） */
   onClose?: () => void;
+  /** 当前页面选中文本（{{$selection}} 宏；popup 无页面选区可不给） */
+  selectionText?: () => string;
+  /** 当前页面主机名（设置「在当前网站启用」；popup 从授权页参数带入） */
+  currentHost?: string;
+  /** 自定义域名预填（授权页） */
+  prefillCustomHost?: string;
+  /** 入口形态切换即时生效（content 重算吸附；popup 无入口可忽略） */
+  onEntryModeChange?: (mode: EntryMode) => void;
+  /** 重置入口位置（content 执行） */
+  onResetEntryPosition?: () => void;
+  /**
+   * 申请自定义站点授权：成功返回 true。content 侧打开扩展授权页完成浏览器确认
+   * （permissions.request 需扩展页用户手势），返回 "opened"；popup 侧直接申请。
+   */
+  requestCustomSite?: (host: string) => Promise<boolean | "opened">;
+  /** 移除自定义站点：撤销权限 + 注销动态脚本 */
+  removeCustomSite?: (host: string) => Promise<void>;
 }
 
 // 苹果风视觉：浅灰 #F5F5F7 / 白卡 / 系统蓝 #0071e3 / 语义色小面积点缀；
@@ -177,7 +207,6 @@ const CSS = `
 .pb-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 0; }
 .pb-badge { background: var(--pb-surface-2); color: var(--pb-muted); border-radius: 6px; padding: 1px 7px; font-size: 11px; }
 .pb-card-body { color: #424245; margin-top: 6px; line-height: 1.5; word-break: break-word; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.pb-card-actions { display: flex; gap: 8px; margin-top: 9px; }
 .pb-link { display: flex; align-items: center; gap: 9px; background: var(--pb-surface); border-radius: 12px; padding: 9px 12px; margin-bottom: 8px; cursor: pointer; box-shadow: var(--pb-card-shadow); transition: transform .13s, box-shadow .15s; -webkit-touch-callout: none; }
 .pb-link:hover { transform: translateY(-1px); box-shadow: 0 3px 10px rgba(0,0,0,.1); }
 .pb-link-globe { color: var(--pb-accent); display: inline-flex; }
@@ -188,8 +217,16 @@ const CSS = `
 .pb-empty { color: var(--pb-faint); text-align: center; padding: 32px 12px; }
 .pb-sheet { background: var(--pb-surface); border-radius: 14px; padding: 8px 16px 16px; box-shadow: var(--pb-card-shadow); animation: pb-sheet-in .24s cubic-bezier(.32,.72,.35,1); will-change: transform; }
 @keyframes pb-sheet-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-.pb-sheet-grab { width: 38px; height: 5px; border-radius: 3px; background: var(--pb-border-strong); margin: 2px auto 10px; cursor: grab; touch-action: none; }
+.pb-sheet-grab { width: 38px; height: 5px; border-radius: 3px; background: var(--pb-border-strong); margin: 2px auto 2px; cursor: grab; touch-action: none; }
 .pb-sheet-title { font-size: 15px; font-weight: 600; margin-bottom: 12px; display: flex; align-items: center; gap: 7px; cursor: grab; touch-action: none; user-select: none; }
+.pb-sheet-head { min-height: 44px; margin: -4px -6px 8px; padding: 4px 6px; border-radius: 10px; }
+.pb-sheet-title-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 7px; }
+.pb-sheet-back { border: 0; background: none; color: var(--pb-accent); cursor: pointer; font-size: 13px; padding: 8px 6px; white-space: nowrap; }
+.pb-sheet-close { border: 0; background: var(--pb-surface-2); color: var(--pb-muted); cursor: pointer; width: 30px; height: 30px; border-radius: 50%; font-size: 13px; flex-shrink: 0; }
+.pb-sheet-close:hover { color: var(--pb-text); }
+.pb-custom-host { flex: 1; min-width: 0; padding: 8px 11px; border: 1px solid var(--pb-border-strong); border-radius: 9px; font-size: 13px; background: var(--pb-surface); color: inherit; outline: none; }
+.pb-custom-host:focus { border-color: var(--pb-accent); box-shadow: 0 0 0 3px var(--pb-accent-soft); }
+.pb-card-body[data-action] { cursor: pointer; }
 .pb-dirty-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pb-red); flex-shrink: 0; animation: pb-fade-in .15s ease; }
 .pb-field { display: block; margin-bottom: 11px; }
 .pb-field > span { display: block; color: var(--pb-muted); margin-bottom: 4px; font-size: 12px; }
@@ -269,7 +306,6 @@ const CSS = `
   .pb-search { min-width: 56px; }
   .pb-btn { padding: 6px 9px; }
   .pb-rail { width: 118px; }
-  .pb-foot .pb-btn { padding: 6px 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pb-root, .pb-sheet, .pb-menu, .pb-batch-bar, .pb-save-modes { animation: none; }
@@ -299,6 +335,19 @@ export interface Panel {
   refresh(): void;
   toast(message: string, isError?: boolean): void;
   destroy(): void;
+  /** Esc 逐级：返回 true 表示已在面板内处理（关菜单/退 sheet），false 表示应关整个面板 */
+  handleEscape(): boolean;
+  /** 点击外部是否应关闭（设置开关） */
+  shouldCloseOnOutside(): boolean;
+  /** 快捷区卡片（入口右键快捷菜单直填） */
+  quickCards(): Array<{ id: string; title: string }>;
+  /** 按 id 选中卡片：返回 true 表示进了变量界面（宿主需打开面板），false 表示已直接填入 */
+  fillCardById(id: string): boolean;
+  openNew(): void;
+  openSettings(): void;
+  /** 入口形态（content 初始化/右键菜单切换用） */
+  entryMode(): EntryMode;
+  setEntryMode(mode: EntryMode): void;
 }
 
 export function createPanel(
@@ -361,9 +410,6 @@ export function createPanel(
     </div>
     <div class="pb-foot">
       <span class="pb-toast"></span>
-      <button class="pb-btn" data-action="import"></button>
-      <button class="pb-btn" data-action="export-md"></button>
-      <button class="pb-btn" data-action="export-json"></button>
       <input type="file" class="pb-file" accept=".md,.markdown,.json,.txt" hidden>
       <input type="file" class="pb-bookmarks-file" accept=".html,.htm" hidden>
     </div>
@@ -387,6 +433,9 @@ export function createPanel(
   let batchMode = false;
   const batchSelected = new Set<string>();
   let sheet: Sheet = { kind: "list" };
+  // v3.3 扩展偏好（入口形态/点击外部/站点开关/自定义站点），旧 UI 设置不迁移丢失
+  let extPrefs: ExtPrefs = loadExtPrefs(prefsStorage);
+  const persistExtPrefs = () => saveExtPrefs(prefsStorage, extPrefs);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   const toast = (message: string, isError = false) => {
@@ -408,9 +457,6 @@ export function createPanel(
       if (el) el.textContent = text;
     };
     setText("new", tr("newCard"));
-    setText("import", tr("import"));
-    setText("export-md", tr("exportMd"));
-    setText("export-json", tr("exportJson"));
     const batchBtn = shadow.querySelector('[data-action="batch-toggle-mode"]') as HTMLElement;
     batchBtn.textContent = batchMode ? tr("batchDone") : tr("batchMode");
     batchBtn.classList.toggle("is-active", batchMode);
@@ -721,7 +767,92 @@ export function createPanel(
     }
   }
 
+  // ---- 全状态保持：面板实例不销毁、仅隐藏；重开/刷新恢复层级/筛选/搜索/滚动/草稿 ----
+  const sheetKey = (value: Sheet): string =>
+    value.kind === "preview" || value.kind === "vars" || value.kind === "move"
+      ? `${value.kind}:${value.cardId}`
+      : value.kind === "editor"
+        ? `editor:${value.cardId || "new"}`
+        : value.kind === "category-editor"
+          ? `category-editor:${value.catId || "new"}`
+          : value.kind;
+  let lastSheetKey = "";
+  let sheetBaseline: Record<string, string> = {};
+
+  function captureDrafts(): Record<string, string> {
+    const drafts: Record<string, string> = {};
+    shadow
+      .querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+        "[data-var], #pb-edit-title, #pb-edit-tags, #pb-edit-prompt, #pb-edit-category, #pb-edit-manual, #pb-cat-name, #pb-cat-parent, #pb-cat-url, #pb-preview-text, #pb-custom-host, #pb-pick-category",
+      )
+      .forEach((el) => {
+        const key = el.dataset.var ? `var:${el.dataset.var}` : `#${el.id}`;
+        drafts[key] = el.value;
+      });
+    return drafts;
+  }
+
+  function restoreDrafts(drafts: Record<string, string>): void {
+    shadow
+      .querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+        "[data-var], #pb-edit-title, #pb-edit-tags, #pb-edit-prompt, #pb-edit-category, #pb-edit-manual, #pb-cat-name, #pb-cat-parent, #pb-cat-url, #pb-preview-text, #pb-custom-host, #pb-pick-category",
+      )
+      .forEach((el) => {
+        const key = el.dataset.var ? `var:${el.dataset.var}` : `#${el.id}`;
+        if (key in drafts && el.value !== drafts[key]) el.value = drafts[key];
+      });
+    syncVarPreview();
+  }
+
+  /** 当前 sheet 是否有未保存改动（编辑/分类/预览与进入时基线比对） */
+  function sheetDirty(): boolean {
+    if (sheet.kind !== "editor" && sheet.kind !== "category-editor" && sheet.kind !== "preview") {
+      return false;
+    }
+    const current = captureDrafts();
+    return Object.keys(sheetBaseline).some((key) => (current[key] ?? "") !== sheetBaseline[key]);
+  }
+
   function render(): void {
+    const prevKey = lastSheetKey;
+    const drafts = prevKey ? captureDrafts() : {};
+    const scrollTop = body.scrollTop;
+    renderInner();
+    const key = sheetKey(sheet);
+    if (key === prevKey && prevKey) {
+      // 同一界面刷新/重开：恢复草稿与滚动（全状态保持）
+      restoreDrafts(drafts);
+      body.scrollTop = scrollTop;
+    } else {
+      // 进入新界面：记录未保存判定基线，滚动回顶
+      sheetBaseline = captureDrafts();
+      body.scrollTop = 0;
+    }
+    lastSheetKey = key;
+  }
+
+  /** Esc 逐级（菜单→sheet→面板）；编辑未保存先确认放弃 */
+  function handleEscape(): boolean {
+    const action = escAction({ menuOpen: !menuEl.hidden, sheetKind: sheet.kind, dirty: sheetDirty() });
+    if (action === "close-menu") {
+      closeMenu();
+      return true;
+    }
+    if (action === "confirm-discard") {
+      if (!window.confirm(t()("confirmDiscard"))) return true; // 取消确认：停留当前界面
+      sheet = { kind: "list" };
+      render();
+      return true;
+    }
+    if (action === "back") {
+      sheet = { kind: "list" };
+      render();
+      return true;
+    }
+    return false; // close-panel：交宿主关闭（状态保留在实例内）
+  }
+
+  function renderInner(): void {
     const state: any = store.state;
     syncChrome();
     quickSlot.innerHTML = quickStripHtml(state, { locale });
@@ -737,7 +868,7 @@ export function createPanel(
       const card = cardById(sheet.cardId);
       if (!card) {
         sheet = { kind: "list" };
-        return render();
+        return renderInner();
       }
       body.innerHTML = previewHtml(state, card, insertLabel(), {
         locale,
@@ -749,7 +880,7 @@ export function createPanel(
       const card = cardById(sheet.cardId);
       if (!card) {
         sheet = { kind: "list" };
-        return render();
+        return renderInner();
       }
       const prompt = promptOf(card);
       body.innerHTML = variableFormHtml(
@@ -802,6 +933,16 @@ export function createPanel(
         locale,
         bookmarksHidden: Boolean(ui.bookmarksHidden),
         snapshots: loadSnapshots(prefsStorage).map((s) => ({ id: s.id, at: s.at })),
+        closeOnOutside: extPrefs.closeOnOutside,
+        entryMode: extPrefs.entryMode,
+        sites: SITE_ADAPTERS.map((site) => ({
+          id: site.id,
+          name: site.name,
+          enabled: !extPrefs.disabledSites.includes(site.id),
+        })),
+        customSites: extPrefs.customSites,
+        currentHost: host.currentHost,
+        prefillCustomHost: host.prefillCustomHost,
       });
       return;
     }
@@ -840,6 +981,15 @@ export function createPanel(
       (matchedLinks.length ? linkListHtml(matchedLinks, { locale, search: true }) : "");
   }
 
+  const selectionText = (): string => {
+    try {
+      return host.selectionText?.() || "";
+    } catch {
+      return "";
+    }
+  };
+  const macros = (text: string): string => applySystemMacros(text, new Date(), selectionText());
+
   async function doInsert(card: any, text: string, mode: "replace" | "append"): Promise<void> {
     const outcome = await host.onInsert(text, mode, card);
     toast(outcome.message, !outcome.ok);
@@ -856,14 +1006,15 @@ export function createPanel(
   }
 
   /** 选中卡片：需要变量填充时先开表单，否则直接填入（系统宏始终自动替换） */
-  function selectCard(card: any, mode: "replace" | "append"): void {
+  function selectCard(card: any, mode: "replace" | "append"): boolean {
     const prompt = promptOf(card);
     if (shouldPromptVars({ manualVars: card.manualVars, prompt }) && promptableVariables(prompt).length) {
       sheet = { kind: "vars", cardId: card.id, mode };
       render();
-      return;
+      return true;
     }
-    void doInsert(card, applySystemMacros(prompt), mode);
+    void doInsert(card, macros(prompt), mode);
+    return false;
   }
 
   /**
@@ -901,7 +1052,7 @@ export function createPanel(
         return;
       }
     }
-    void doInsert(card, applySystemMacros(draft), mode);
+    void doInsert(card, macros(draft), mode);
   }
 
   function download(filename: string, text: string, type: string): void {
@@ -1055,7 +1206,7 @@ export function createPanel(
           // 预览另存：保存后直接按原追加/替换填入改后正文（先回列表，填入失败不重复建卡）
           sheet = { kind: "list" };
           render();
-          void doInsert(created, applySystemMacros(prompt), afterInsertMode);
+          void doInsert(created, macros(prompt), afterInsertMode);
         } else {
           sheet = { kind: "list" };
           render();
@@ -1134,6 +1285,7 @@ export function createPanel(
     const tr = t();
     switch (action) {
       case "close":
+      case "close-panel":
         host.onClose?.();
         break;
       case "dropdown": {
@@ -1322,10 +1474,8 @@ export function createPanel(
         break;
       }
       case "fill":
+        // 单击卡片：有变量进变量界面、无变量直接填入（旧填入/追加按钮已删）
         if (card) selectCard(card, "replace");
-        break;
-      case "append":
-        if (card) selectCard(card, "append");
         break;
       case "preview":
         sheet = { kind: "preview", cardId: id };
@@ -1346,6 +1496,7 @@ export function createPanel(
         render();
         break;
       case "back":
+        if (sheetDirty() && !window.confirm(tr("confirmDiscard"))) break;
         sheet = { kind: "list" };
         render();
         break;
@@ -1365,7 +1516,7 @@ export function createPanel(
         if (card) {
           void doInsert(
             card,
-            applySystemMacros(promptOf(card)),
+            macros(promptOf(card)),
             sheet.kind === "vars" ? sheet.mode : "replace",
           );
         }
@@ -1378,7 +1529,7 @@ export function createPanel(
           values[input.dataset.var || ""] = input.value;
         });
         saveVarMemory(varMemoryStorage, card.id, values);
-        const text = fillVariables(promptOf(card), values);
+        const text = fillVariables(promptOf(card), values, new Date(), selectionText());
         void doInsert(card, text, action === "vars-append" ? "append" : "replace");
         break;
       }
@@ -1458,6 +1609,106 @@ export function createPanel(
         removeSnapshot(prefsStorage, id);
         render();
         toast(tr("toastBackupDeleted"));
+        break;
+      case "toggle-close-outside":
+        extPrefs = { ...extPrefs, closeOnOutside: !extPrefs.closeOnOutside };
+        persistExtPrefs();
+        render();
+        break;
+      case "set-entry-mode": {
+        const mode: EntryMode = target.dataset.mode === "icon-only" ? "icon-only" : "icon-text";
+        extPrefs = { ...extPrefs, entryMode: mode };
+        persistExtPrefs();
+        host.onEntryModeChange?.(mode);
+        render();
+        toast(tr("toastEntryMode"));
+        break;
+      }
+      case "reset-entry-position":
+        host.onResetEntryPosition?.();
+        toast(tr("toastPositionReset"));
+        break;
+      case "toggle-site": {
+        extPrefs = toggleSiteDisabled(extPrefs, id);
+        persistExtPrefs();
+        render();
+        toast(tr(extPrefs.disabledSites.includes(id) ? "toastSiteOff" : "toastSiteOn"));
+        break;
+      }
+      case "add-current-site":
+      case "add-custom-site": {
+        const raw =
+          action === "add-current-site"
+            ? id
+            : (shadow.querySelector("#pb-custom-host") as HTMLInputElement | null)?.value || "";
+        const hostName = normalizeHostname(raw);
+        if (!hostName) {
+          toast(tr("toastCustomInvalid"), true);
+          break;
+        }
+        if (SITE_ADAPTERS.some((site) => site.hosts.includes(hostName))) {
+          // 默认站点无需授权：确保开关开启即可
+          extPrefs = { ...extPrefs, disabledSites: extPrefs.disabledSites.filter((x) => x !== SITE_ADAPTERS.find((site) => site.hosts.includes(hostName))!.id) };
+          persistExtPrefs();
+          render();
+          toast(tr("toastSiteOn"));
+          break;
+        }
+        void (async () => {
+          const result = host.requestCustomSite ? await host.requestCustomSite(hostName).catch(() => false) : false;
+          if (result === "opened") {
+            toast(tr("toastCustomOpened"));
+            return;
+          }
+          if (!result) {
+            toast(tr("toastCustomDenied"), true);
+            return;
+          }
+          extPrefs = addCustomSite(extPrefs, hostName);
+          persistExtPrefs();
+          render();
+          toast(tr("toastCustomAdded", { host: hostName }));
+        })();
+        break;
+      }
+      case "remove-custom-site":
+        void (async () => {
+          await host.removeCustomSite?.(id).catch(() => undefined);
+          extPrefs = removeCustomSite(extPrefs, id);
+          persistExtPrefs();
+          render();
+          toast(tr("toastCustomRemoved", { host: id }));
+        })();
+        break;
+      case "mail-export": {
+        // 邮件导出：先下载 MD+JSON 附件，再 mailto 唤起邮件客户端预填摘要
+        download(mdFilename(), exportExtMarkdown(store.state), "text/markdown");
+        download("promptbox-export.json", exportExtJson(store.state), "application/json");
+        const mailto = buildMailto({
+          cardCount: store.state.cards.filter((c: any) => !c.deletedAt).length,
+          categoryCount: store.state.categories.length,
+          version: "3.3.0",
+          locale,
+        });
+        window.location.href = mailto;
+        toast(tr("toastMailExport"));
+        break;
+      }
+      case "clear-user-cards": {
+        if (!window.confirm(tr("confirmClearUserCards"))) break;
+        const mine = store.state.cards.filter((c: any) => !c.deletedAt && !c.presetId);
+        for (const c of mine) store.removeCard(c.id);
+        render();
+        toast(tr("toastClearedUserCards", { count: mine.length }));
+        break;
+      }
+      case "reset-ext-prefs":
+        if (!window.confirm(tr("confirmResetExtPrefs"))) break;
+        extPrefs = { entryMode: "icon-text", closeOnOutside: true, disabledSites: [], customSites: extPrefs.customSites };
+        persistExtPrefs();
+        host.onEntryModeChange?.(extPrefs.entryMode);
+        render();
+        toast(tr("toastPrefsReset"));
         break;
     }
   };
@@ -1568,7 +1819,9 @@ export function createPanel(
     const el = event.target as HTMLElement;
     const cardEl = el.closest<HTMLElement>(".pb-card[data-id]");
     const sheetGrab = el.closest<HTMLElement>(".pb-sheet-grab, .pb-sheet-title");
-    const sheetEl = sheetGrab?.closest<HTMLElement>(".pb-sheet") || null;
+    // 标题栏整行是下拉热区，但返回/X 按钮区不触发下拉
+    const sheetGrabEl = sheetGrab && !el.closest("button") ? sheetGrab : null;
+    const sheetEl = sheetGrabEl?.closest<HTMLElement>(".pb-sheet") || null;
     const menuTarget = menuTargetOf(event);
     const g: Gesture = {
       pointerId: event.pointerId,
@@ -1725,10 +1978,12 @@ export function createPanel(
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key === "Escape" && !menuEl.hidden) {
-      event.preventDefault();
-      event.stopPropagation(); // 只关菜单/下拉，不连带关面板
-      closeMenu();
+    if (event.key === "Escape") {
+      // Esc 逐级：菜单→sheet 在面板内处理并阻断冒泡；顶层放行给宿主关面板
+      if (handleEscape()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
@@ -1825,6 +2080,32 @@ export function createPanel(
     element: rootEl,
     refresh: render,
     toast,
+    handleEscape,
+    shouldCloseOnOutside: () => extPrefs.closeOnOutside,
+    quickCards: () =>
+      store.state.cards
+        .filter((c: any) => !c.deletedAt && c.categoryId === "cat_quick")
+        .slice(0, 8)
+        .map((c: any) => ({ id: c.id, title: titleOf(c) })),
+    fillCardById: (id: string) => {
+      const card = cardById(id);
+      return card ? selectCard(card, "replace") : false;
+    },
+    openNew: () => {
+      sheet = { kind: "editor", cardId: null };
+      render();
+    },
+    openSettings: () => {
+      sheet = { kind: "settings" };
+      render();
+    },
+    entryMode: () => extPrefs.entryMode,
+    setEntryMode: (mode: EntryMode) => {
+      extPrefs = { ...extPrefs, entryMode: mode };
+      persistExtPrefs();
+      host.onEntryModeChange?.(mode);
+      if (sheet.kind === "settings") render();
+    },
     destroy: () => {
       if (gesture) cancelLongPress(gesture);
       gesture = null;

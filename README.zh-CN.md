@@ -16,7 +16,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.3
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.3.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 ## 安全更新
 
 1. 打开 PromptBox，进入「设置 → 数据 → 备份并更新」。
-2. 输入目标版本标签（例如 `v3.2.3`），点击「备份并继续」。
+2. 输入目标版本标签（例如 `v3.3.0`），点击「备份并继续」。
 3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
 4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
 
@@ -108,6 +108,14 @@ npm run pack         # npm pack --dry-run
 ## Skill 版
 
 [`promptbox-skill/`](promptbox-skill/README.md) 是 Muse skill 版：35 张预置卡 + 自定义卡 + 变量填充 + 导入导出，任何对话里都能调用；与插件数据靠导入导出手动互通，不自动同步。
+
+## 浏览器扩展版
+
+[`browser-extension/`](browser-extension/README.md) 是 Chrome / Edge / Firefox 扩展版（Manifest V3），
+在 ChatGPT、Claude、Gemini、DeepSeek、豆包、Kimi、通义等 AI 对话页一键填入提示词，
+也可自定义任意站点启用（可选权限、用户主动授权）。扩展同时独立开源在
+[Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser)（MIT），
+与本仓同版本号同步发布：本仓 `browser-extension/` 为开发源，发版时由同步脚本镜像到独立仓。
 
 ## 已知限制
 

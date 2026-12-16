@@ -82,6 +82,14 @@
 | INV-61 | 浮层内部目标判定认触发器+浮层两容器：浮层挂顶层后点击选项焦点移入浮层不算离开，focusout 不得在 click 前关浮层；菜单内按下不抢焦点（Safari 不聚焦时序覆盖）；点外部/Esc 仍关闭 | `logic.ts` `isPopoverInternalTarget`/`shouldClosePopoverOnFocusOut`、`views.ts`、`ui.ts` `openMenu` | 单测 + 浏览器 |
 | INV-60 | 搜索综合分权重固化：标题(100+相等40/前缀20) > 标签60 > 徽标50 > 正文20，频率 log1p*8 封顶40，固定+30，最近 30*exp(-天数/30)；空查询=固定+高频+最近；多关键词 AND/多标签筛选集合不变；链接搜索标题>域名 | `logic.ts` `cardSearchScore`/`rankCards`/`searchLinks` | 单测 |
 
+| INV-EXT-1 | 扩展 Esc 逐级：菜单开必先关菜单；sheet 层退列表（编辑未保存先确认放弃，取消确认停留）；仅顶层关整个面板 | `ext-prefs.ts` `escAction` / `panel.ts` `handleEscape` | 属性（2000 组随机层级反例搜索）+ 单测 |
+| INV-EXT-2 | 点击外部关闭不误关：点击路径含入口/面板/菜单任一内部标记必不关；面板开+开关开+纯外部点击必关；不拦截网页自身点击 | `ext-prefs.ts` `shouldCloseOnOutside` / `content.ts` | 属性（2000 组随机点击目标）+ 单测 |
+| INV-EXT-3 | 未授权零注入：默认站点被关不注入；自定义站点注入 ⟺ 主机名等于授权域名或其子域名（后缀伪装域名不注入）；移除站点撤销权限并注销动态脚本 | `ext-prefs.ts` `shouldInject`/`isCustomSiteHost` / `site-permissions.ts` | 属性（3000 组随机域名）+ 单测 |
+| INV-EXT-4 | 双仓同步一致：独立仓每文件与 SYNC-MANIFEST.json 记录的 sha256 一致，版本与原仓同号；独立仓引用自包含（无 `../../src/` 跨仓引用），可独立 install+build+test | browser-extension 同步脚本 sync-standalone.mjs | 同步后哈希抽查 + 独立仓实测构建/单测 |
+| INV-EXT-5 | 设置去重与迁移：五组每项只出现一次（导入/导出/点击外部开关唯一）；旧设置（语言/隐藏收藏夹/位置）不丢失，新偏好损坏逐项回退、自定义域名归一化去重 | `panel-view.ts` `settingsHtml` / `ext-prefs.ts` `migrateExtPrefs` | 单测 |
+| INV-EXT-6 | 入口形态/吸附：图标+文字与仅图标两形态切换即时生效并按新尺寸重算吸附，吸附后入口完整在视口内；单击开关、长按拖动、右键快捷菜单互不误触 | `content.ts` / `entry-position.ts` | 单测 + 真机 |
+| INV-EXT-7 | `{{$selection}}` 选区宏自动带页面选中文本、无选区为空串、永不弹窗（不进需填写变量集）；Alt+Shift+P 组合严格匹配 | `logic.ts` 宏 / `ext-prefs.ts` `isToggleShortcut` | 单测 |
+
 ## 二、历史缺陷 → 不变量映射（57 条）
 
 | # | 缺陷（来源） | 映射不变量 | 检查方式 |

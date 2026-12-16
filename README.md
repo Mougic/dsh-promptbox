@@ -16,7 +16,7 @@ Open your prompt library right beside the composer: browse by category, search, 
 
 ```bash
 # From Git (prebuilt artifacts are committed; no build approval needed)
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.3
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.3.0
 
 # Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Safe update
 
 1. Open PromptBox, go to **Settings → Data → Back up and update**.
-2. Enter the target version tag (for example `v3.2.3`) and choose **Back up and continue**.
+2. Enter the target version tag (for example `v3.3.0`) and choose **Back up and continue**.
 3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
 4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 
@@ -110,6 +110,16 @@ Conventions:
 ## Skill edition
 
 [`promptbox-skill/`](promptbox-skill/README.md) is the Muse skill edition: 35 preset cards + custom cards + variable filling (including defaults, single choice, and macros) + import/export, callable from any conversation. Data moves between the plugin and the skill by manual import/export; there is no automatic sync.
+
+## Browser extension
+
+[`browser-extension/`](browser-extension/README.en.md) is the Chrome / Edge / Firefox
+extension (Manifest V3) for one-click prompt insertion on ChatGPT, Claude, Gemini,
+DeepSeek, Doubao, Kimi, Qwen and any custom site you authorize (optional permissions).
+It is also published standalone at
+[Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser) (MIT),
+kept at the same version as this repo: `browser-extension/` here is the development
+source, mirrored to the standalone repo by the sync script on each release.
 
 ## Known limitations
 

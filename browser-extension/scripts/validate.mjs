@@ -33,10 +33,10 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
   check(manifest.version === pkg.version, `${dirName}: manifest 版本 ${manifest.version} 与 package.json ${pkg.version} 不同步`);
   check(typeof manifest.name === "string" && manifest.name.length > 0, `${dirName}: 缺少 name`);
   check(
-    JSON.stringify(manifest.permissions) === JSON.stringify(["storage", "contextMenus"]),
-    `${dirName}: permissions 必须仅为 ["storage", "contextMenus"]，实际 ${JSON.stringify(manifest.permissions)}`,
+    JSON.stringify(manifest.permissions) === JSON.stringify(["storage", "contextMenus", "scripting"]),
+    `${dirName}: permissions 必须仅为 ["storage", "contextMenus", "scripting"]，实际 ${JSON.stringify(manifest.permissions)}`,
   );
-  for (const banned of ["tabs", "cookies", "activeTab", "scripting", "webRequest", "<all_urls>"]) {
+  for (const banned of ["tabs", "cookies", "activeTab", "webRequest", "<all_urls>"]) {
     check(!JSON.stringify(manifest).includes(`"${banned}"`), `${dirName}: 不应申请权限 ${banned}`);
   }
   check(
@@ -47,6 +47,14 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
   check(cs && JSON.stringify(cs.matches) === JSON.stringify(ALL_MATCHES), `${dirName}: content_scripts.matches 与 sites.ts 不一致`);
   check(cs && JSON.stringify(cs.js) === JSON.stringify(["content.js"]), `${dirName}: content_scripts.js 应为 ["content.js"]`);
   check(manifest.action?.default_popup === "popup.html", `${dirName}: action.default_popup 应为 popup.html`);
+  check(
+    JSON.stringify(manifest.optional_host_permissions) === JSON.stringify(["https://*/*"]),
+    `${dirName}: optional_host_permissions 应为 ["https://*/*"]（任意站点用户主动申请）`,
+  );
+  check(
+    manifest.commands?.["toggle-panel"]?.suggested_key?.default === "Alt+Shift+P",
+    `${dirName}: commands.toggle-panel 应为 Alt+Shift+P`,
+  );
   check(
     browser === "firefox"
       ? JSON.stringify(manifest.background) === JSON.stringify({ scripts: ["background.js"] })
@@ -81,4 +89,4 @@ if (errors.length) {
   for (const e of errors) console.error(" - " + e);
   process.exit(1);
 }
-console.log(`validate OK: manifest 合法，版本 ${pkg.version} 同步，权限仅 storage+contextMenus + ${ALL_MATCHES.length} 条站点 host 权限，7 站点适配器齐全`);
+console.log(`validate OK: manifest 合法，版本 ${pkg.version} 同步，权限仅 storage+contextMenus+scripting + ${ALL_MATCHES.length} 条站点 host + optional https 任意站点（用户申请），7 站点适配器齐全`);

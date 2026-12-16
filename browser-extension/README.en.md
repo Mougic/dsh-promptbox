@@ -1,5 +1,9 @@
-# PromptBox Browser Extension (v3.2.3)
+# PromptBox Browser Extension (v3.3.0)
 
+
+Standalone repo: [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser) (MIT),
+kept at the same version as [Mougic/dsh-promptbox](https://github.com/Mougic/dsh-promptbox);
+`browser-extension/` in the original repo is the development source, mirrored here on each release.
 [中文](README.md)
 
 Browser extension edition of PromptBox: Manifest V3 for Chrome / Edge / Firefox.
@@ -76,7 +80,11 @@ remembered locally (extension storage, never exported).
   Firefox event page) that only registers and handles that menu click.
 - `host_permissions` for the 7 sites (10 host patterns): only to inject the
   entry and insert text on those pages.
-- No `tabs`, `cookies`, `activeTab`, `scripting` or any other permission.
+- `scripting`: only to dynamically register the content script on custom sites you authorize.
+- `optional_host_permissions: https://*/*`: not granted at install; adding a domain in
+  Settings prompts for that domain only, and removing the site revokes it. Unlike tools
+  that pre-request `*://*/*`, this extension never asks for blanket all-sites access.
+- No `tabs`, `cookies`, `activeTab` or any other permission.
   No remote code, no network requests, no telemetry. Upgrading to a version
   with a new permission may ask you to re-confirm in the browser.
 
