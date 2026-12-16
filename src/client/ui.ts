@@ -4,6 +4,29 @@ import { clampPopover } from "./logic.ts";
 
 export const ROOT_MARK = "data-promptbox-root";
 
+/**
+ * z-index 层级表（v3.2 统一，禁止各浮层自定小 z-index 被面板遮罩盖住）：
+ *   面板/弹窗遮罩 .pbx-overlay      2147483000
+ *   下拉/菜单/标签菜单/说明浮层      2147483600（挂顶层容器，见 mountTopLayer）
+ *   Toast                            2147483700
+ * 「全部标签」下拉曾因 z-index:30 被遮罩盖住点击无选项，即此表要防的回归。
+ */
+export const Z_INDEX = { overlay: 2147483000, dropdown: 2147483600, toast: 2147483700 } as const;
+
+let topLayer: HTMLElement | null = null;
+
+/**
+ * 把浮层挂到 body 末尾的顶层容器：脱离面板 overflow 裁剪与层叠上下文，
+ * 每次挂载都把容器移到 body 最后，保证在最新打开的遮罩之上。
+ */
+export function mountTopLayer(node: HTMLElement): void {
+  if (!topLayer || !topLayer.isConnected) {
+    topLayer = el("div", { class: "pbx-top-layer", attrs: { [ROOT_MARK]: "" } });
+  }
+  document.body.append(topLayer);
+  topLayer.append(node);
+}
+
 export interface ElProps {
   class?: string;
   text?: string;
@@ -66,7 +89,11 @@ const ICONS = {
   pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3zM12 13v7"/></svg>',
   pinFilled: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7" fill="none"/></svg>',
   help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M9.7 9.5a2.4 2.4 0 1 1 3.6 2.2c-.8.5-1.3 1-1.3 1.9"/><circle cx="12" cy="16.7" r="1" fill="currentColor" stroke="none"/></svg>',
-  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8"/></svg>',
+  // 标准齿轮（线性，苹果风）：外圈齿 + 中心圆，不再像太阳放射线
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.1a2 2 0 0 1-1-1.72v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7-9.5-7-9.5-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+  external: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4L11 13M19 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V7a1.5 1.5 0 0 1 1.5-1.5H11"/></svg>',
+  image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17.5l4.5-4.5 3 3L16 11.5l4 4"/></svg>',
 } as const;
 
 export type IconName = keyof typeof ICONS;
@@ -245,15 +272,11 @@ export function openMenu(anchor: HTMLElement, items: MenuItem[]): () => void {
       el("span", { class: "pbx-menu-label", text: item.label }),
     ]));
   }
-  document.body.append(menu);
-  // 浮层限定在所属面板（或对话框）内，避免压到面板外看起来被“裁切”
-  const panelEl = anchor.closest<HTMLElement>(".pbx-panel, .pbx-dialog");
+  mountTopLayer(menu);
+  // 顶层容器 + 视口边界定位：空间不足自动向上翻转，不被面板裁剪/遮挡
   const reposition = () => {
     if (!menu.isConnected) return;
-    placePopover(menu, anchor.getBoundingClientRect(), {
-      gap: 6,
-      bounds: panelEl ? panelEl.getBoundingClientRect() : undefined,
-    });
+    placePopover(menu, anchor.getBoundingClientRect(), { gap: 6 });
   };
   reposition();
   const unwatch = watchPopover(menu, reposition);
@@ -340,7 +363,7 @@ export interface ToastOptions {
 export function toast(message: string, opts: ToastOptions = {}): void {
   if (!toastHost || !toastHost.isConnected) {
     toastHost = el("div", { class: "pbx-toasts", attrs: { [ROOT_MARK]: "", role: "status", "aria-live": "polite" } });
-    document.body.append(toastHost);
+    mountTopLayer(toastHost);
   }
   const node = el("div", { class: "pbx-toast" }, [el("span", { text: message })]);
   if (opts.actionLabel && opts.onAction) {
@@ -551,16 +574,12 @@ export function variableHelpButton(t: TranslateFn): HTMLElement {
       el("p", { class: "pbx-var-help-body" }, [boldText(t("var.helpBody"))]),
       example,
     ]);
-    document.body.append(pop);
+    mountTopLayer(pop);
     btn.setAttribute("aria-expanded", "true");
     closeVarHelp = close;
-    const panelEl = btn.closest<HTMLElement>(".pbx-panel, .pbx-dialog");
     const reposition = () => {
       if (!pop?.isConnected) return;
-      placePopover(pop, btn.getBoundingClientRect(), {
-        gap: 6,
-        bounds: panelEl?.isConnected ? panelEl.getBoundingClientRect() : undefined,
-      });
+      placePopover(pop, btn.getBoundingClientRect(), { gap: 6 });
     };
     reposition();
     unwatch = watchPopover(pop, reposition);

@@ -16,7 +16,7 @@ Open your prompt library right beside the composer: browse by category, search, 
 
 ```bash
 # From Git (prebuilt artifacts are committed; no build approval needed)
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.1.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.2.0
 
 # Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Safe update
 
 1. Open PromptBox, go to **Settings → Data → Back up and update**.
-2. Enter the target version tag (for example `v3.1.0`) and choose **Back up and continue**.
+2. Enter the target version tag (for example `v3.2.0`) and choose **Back up and continue**.
 3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
 4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 
@@ -43,7 +43,9 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Features
 
 - **Category panel**: ⚡ Quick / All / 8 preset categories / New imports / Recently deleted
-- **Search and filters**: multi-keyword AND, case-insensitive, multi-tag AND filtering
+- **Nested categories and links**: up to 5 category levels (indented, expand/collapse; a parent filter includes subcategory cards); any category can carry an http/https link that opens in a new window; the rail includes an "Image Prompts" external link
+- **Browser bookmarks**: Settings → Data → Import Browser Bookmarks (Chrome/Edge/Firefox HTML); folders become nested categories and bookmarks become link items in a bookmarks section at the rail bottom; title/domain search returns links alongside cards (🔗), deduplicated by URL
+- **Search and filters**: multi-keyword AND, case-insensitive, multi-tag AND filtering; results rank by a combined score (title > tag > body match, usage frequency, pinned, recency), with frequent/recent recommendations on an empty query
 - **One-click insert**: click a card to write it into the composer; prompts with `{{variables}}` open a fill dialog first; existing composer content asks replace vs. append; a manual selection is replaced only in place, no selection replaces everything; a real write failure copies the text as a fallback and tells you to paste
 - **Variables**: `{{name}}`, defaults `{{name=default}}`, single choice `{{name=[option 1|option 2]}}`, and system macros `{{$date}}` / `{{$time}}` that fill automatically without a dialog; the fill dialog previews the completed prompt live; last filled values are remembered per card
 - **Preview**: the Preview button at a card's top-right opens a reading view — title and tags on top, editable body; after edits choose use once (default) / overwrite / save as a new card; Cancel / Append / Replace at the bottom; no variable dialog in this flow

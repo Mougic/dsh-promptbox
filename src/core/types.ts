@@ -9,6 +9,23 @@ export interface Category {
   order: number;
   /** 置顶固定：钉在导航栏顶部，不参与排序 */
   pinned?: boolean;
+  /** 父分类 id（v3.2 多级分类，扁平存储）；缺省 = 顶级，最多 5 级 */
+  parentId?: string;
+  /** 可选链接（v3.2）：仅 http/https；点击该分类新窗口跳转，无链接保持筛选行为 */
+  url?: string;
+  /** "bookmark-folder" = 浏览器收藏夹导入的文件夹节点（分类栏底部收藏夹区渲染，不进卡片分类选择） */
+  kind?: "bookmark-folder";
+}
+
+/** 链接项（v3.2 收藏夹书签）：独立存储，不占卡片；folderId 指向 kind=bookmark-folder 的分类，null = 收藏夹根层 */
+export interface LinkItem {
+  id: string; // lnk_xxx
+  title: string;
+  url: string; // 仅 http/https（入库已校验规范化）
+  folderId: string | null;
+  order: number;
+  createdAt: number;
+  source?: "bookmark";
 }
 
 export interface Card {
@@ -51,6 +68,8 @@ export interface State {
   revision: number;
   categories: Category[];
   cards: Card[];
+  /** 收藏夹链接项（v3.2）；旧数据无此字段 = 空 */
+  links?: LinkItem[];
   /** 用户删除过的预置卡 presetId，升级时不复活（规格 3.8），上限 200 LRU */
   dismissedPresetIds?: string[];
   /** 用户删除过的预置分类 id，升级时分类与其下预置卡均不复活，上限 200 LRU */
@@ -98,4 +117,10 @@ export interface UIPrefs {
   tagColors?: Record<string, string>;
   /** 预览浏览界面上次使用的填入方式（追加 / 替换），下次高亮默认 */
   lastPreviewInsertMode?: "append" | "replace";
+  /** 侧栏收起的多级分类 / 收藏夹文件夹 id（v3.2） */
+  collapsedCategoryIds?: string[];
+  /** 收藏夹根节点是否收起（v3.2） */
+  bookmarksCollapsed?: boolean;
+  /** 设置里隐藏收藏夹区（v3.2） */
+  bookmarksHidden?: boolean;
 }

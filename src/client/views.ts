@@ -1,21 +1,25 @@
 // views.ts — 面板与编辑弹窗（原生 DOM；无框架）
 // 约定：用户内容一律走 textContent 渲染，绝不用 innerHTML 拼接；只有内置 SVG 图标用 innerHTML。
-import type { Card, Category, State, UIPrefs } from "../core/types.ts";
+import type { Card, Category, LinkItem, State, UIPrefs } from "../core/types.ts";
 import type { Store } from "../core/store.ts";
 import type { Translate, Locale } from "./i18n.ts";
 import {
-  cardBadges, cardTags, cardTitle, categoryCount, categoryName, estimateTokens, extractVariables, formatTime,
+  cardBadges, cardTags, cardTitle, categoryName, estimateTokens, extractVariables, formatTime,
   hasLocalizedContent, isDirty, localizedCardPrompt, markdownBlocks, matchRanges, quickCards, remainingDays,
-  cleanTagLabel, railCategories, recentlyDeleted, resolvePreviewSaveMode, tagTaxonomy, visibleCards, windowLimit,
+  categorySelectOptions, cleanTagLabel, railCategories, recentlyDeleted, resolvePreviewSaveMode,
+  searchLinks, tagTaxonomy, visibleCards, windowLimit,
   type PreviewSaveMode, type SortMode,
 } from "./logic.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
-import { appleSelect, confirmDialog, dialogHead, el, icon, iconButton, openMenu, openOverlay, placePopover, promptDialog, toast, variableHelpButton, watchPopover, type ToastOptions } from "./ui.ts";
+import { appleSelect, confirmDialog, dialogHead, el, icon, iconButton, mountTopLayer, openMenu, openOverlay, placePopover, promptDialog, toast, variableHelpButton, watchPopover, type ToastOptions } from "./ui.ts";
+import { MAX_CATEGORY_DEPTH, categoryDepth, childCategories, descendantIds } from "../core/categories.ts";
+import { linkDomain } from "../core/bookmarks.ts";
 import type { Snapshot } from "../core/backups.ts";
 
 export const DELETED_VIEW = "cat_deleted";
 export const ALL_VIEW = "cat_all";
 const UPDATE_PAGE = "https://github.com/Mougic/dsh-promptbox/releases/latest";
+export const IMAGE_PROMPTS_URL = "https://prompt.newzone.top/zh";
 
 export interface PanelHost {
   t: Translate;
@@ -29,6 +33,8 @@ export interface PanelHost {
   onExport(kind: "md" | "json" | "mail"): void;
   onExportCards?(cards: Card[], kind: "md" | "json"): void;
   onImport(): void;
+  /** 设置/数据区导入浏览器收藏夹 HTML（v3.2） */
+  onImportBookmarks(): void;
   onOpenPanel?(): void;
   onBackupView(): void;
   /** 设置页「备份并更新」：安全更新流程（先备份再给更新命令） */
@@ -105,6 +111,8 @@ export class Panel {
   private renderedLimit = 0;
   private viewKey = "";
   private favCache: Set<string> | null = null;
+  /** 收藏夹视图：undefined=普通分类视图，null=收藏夹根（全部链接），string=文件夹 id */
+  private bookmarkFolderId: string | null | undefined = undefined;
   private countCache: Map<string, number> | null = null;
 
   constructor(host: PanelHost) {
@@ -128,13 +136,35 @@ export class Panel {
     });
     this.railEl = el("nav", { class: "pbx-rail", attrs: { "aria-label": host.t("panel.title") } });
     this.railEl.addEventListener("click", (ev) => {
-      const btn = (ev.target as HTMLElement).closest<HTMLElement>("[data-cat-id], [data-rail-action]");
+      const expand = (ev.target as HTMLElement).closest<HTMLElement>("[data-expand-id]");
+      if (expand?.dataset.expandId) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this.toggleCollapsed(expand.dataset.expandId);
+        return;
+      }
+      const btn = (ev.target as HTMLElement).closest<HTMLElement>("[data-cat-id], [data-rail-action], [data-bookmark-folder]");
       if (!btn) return;
       ev.preventDefault();
       const action = btn.dataset.railAction;
       if (action === "add") return void this.addCategory();
       if (action === "deleted") return this.showDeleted();
-      if (btn.dataset.catId) this.applyCategory(btn.dataset.catId);
+      if (action === "image-prompts") {
+        // 外链项：新窗口打开，不改变分类筛选状态
+        window.open(IMAGE_PROMPTS_URL, "_blank", "noopener,noreferrer");
+        return;
+      }
+      if (action === "bookmarks-root") return this.showBookmarks(null);
+      if (btn.dataset.bookmarkFolder) return this.showBookmarks(btn.dataset.bookmarkFolder);
+      if (btn.dataset.catId) {
+        const cat = stateOf(this.host).categories.find((c) => c.id === btn.dataset.catId);
+        if (cat?.url) {
+          // 挂链接分类：点击跳转新窗口，不切换筛选
+          window.open(cat.url, "_blank", "noopener,noreferrer");
+          return;
+        }
+        this.applyCategory(btn.dataset.catId);
+      }
     });
     this.dropLine = el("div", { class: "pbx-drop-line" });
     this.listEl = el("div", { class: "pbx-list", attrs: { role: "list" } });
@@ -287,6 +317,26 @@ export class Panel {
     this.bannerEl.append(banner);
   }
 
+  private collapsedIds(): Set<string> {
+    return new Set(this.host.ui.collapsedCategoryIds || []);
+  }
+
+  private toggleCollapsed(id: string): void {
+    const set = this.collapsedIds();
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    this.host.ui.collapsedCategoryIds = [...set];
+    this.host.saveUI();
+    this.renderRail();
+  }
+
+  private showBookmarks(folderId: string | null): void {
+    this.bookmarkFolderId = folderId;
+    this.activeIndex = -1;
+    this.selection.clear();
+    this.render();
+  }
+
   private renderRail(): void {
     const { ui, t } = this.host;
     const state = stateOf(this.host);
@@ -296,17 +346,43 @@ export class Panel {
     const allCount = this.countOf(ALL_VIEW);
     this.railEl.append(el("button", {
       class: "pbx-rail-item",
-      attrs: { type: "button", "aria-current": String(ui.activeCategoryId === ALL_VIEW), "aria-label": t("aria.tab", { name: t("cat.all") }) },
+      attrs: { type: "button", "aria-current": String(this.bookmarkFolderId === undefined && ui.activeCategoryId === ALL_VIEW), "aria-label": t("aria.tab", { name: t("cat.all") }) },
       dataset: { catId: ALL_VIEW },
     }, [icon("folder"), el("span", { class: "pbx-rail-label", text: t("cat.all") }), el("span", { class: "pbx-count", text: String(allCount) })]));
 
-    for (const cat of railCategories(state).filter((c) => c.builtin !== "all")) {
-      this.railEl.append(this.railItem(cat));
-    }
+    // 多级分类树：顶级（快捷/预置/用户）递归渲染，缩进 + 展开/收起
+    const cats = state.categories.filter((c) => c.kind !== "bookmark-folder" && c.builtin !== "all");
+    const roots = childCategories(cats, undefined);
+    roots.sort((a, b) =>
+      Number(!!b.pinned) - Number(!!a.pinned) || (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
+    const collapsed = this.collapsedIds();
+    const renderTree = (cat: Category, depth: number) => {
+      this.railEl.append(this.railItem(cat, depth));
+      if (collapsed.has(cat.id)) return;
+      for (const child of childCategories(cats, cat.id)) renderTree(child, depth + 1);
+    };
+    // 「图像提示词」外链固定在预置分类之后（无预置时在快捷区之后）
+    let externalPlaced = false;
+    const placeExternal = () => {
+      if (externalPlaced) return;
+      externalPlaced = true;
+      this.railEl.append(el("button", {
+        class: "pbx-rail-item pbx-rail-external",
+        attrs: { type: "button", title: IMAGE_PROMPTS_URL, "aria-label": t("cat.imagePrompts") },
+        dataset: { railAction: "image-prompts" },
+      }, [icon("image"), el("span", { class: "pbx-rail-label", text: t("cat.imagePrompts") }), icon("external")]));
+    };
+    const lastPrimaryAt = roots.map((c) => c.builtin).lastIndexOf("primary");
+    roots.forEach((root, i) => {
+      renderTree(root, 1);
+      if (i === lastPrimaryAt) placeExternal();
+    });
+    placeExternal();
+
     this.railEl.append(el("div", { class: "pbx-menu-sep" }));
     this.railEl.append(el("button", {
       class: "pbx-rail-item",
-      attrs: { type: "button", "aria-current": String(ui.activeCategoryId === DELETED_VIEW) },
+      attrs: { type: "button", "aria-current": String(this.bookmarkFolderId === undefined && ui.activeCategoryId === DELETED_VIEW) },
       dataset: { railAction: "deleted" },
     }, [icon("clock"), el("span", { class: "pbx-rail-label", text: t("header.recentDeleted") }), el("span", { class: "pbx-count", text: String(recentlyDeleted(state).length) })]));
 
@@ -316,6 +392,100 @@ export class Panel {
       attrs: { type: "button" },
       dataset: { railAction: "add" },
     }, [icon("plus"), el("span", { class: "pbx-rail-label", text: t("cat.add") })]));
+
+    this.renderBookmarksRail(state);
+  }
+
+  /** 分类栏底部「浏览器收藏夹」根节点 + 文件夹树（设置可隐藏，根节点可收起） */
+  private renderBookmarksRail(state: State): void {
+    const { ui, t } = this.host;
+    if (ui.bookmarksHidden) return;
+    const folders = state.categories.filter((c) => c.kind === "bookmark-folder");
+    const links = state.links || [];
+    if (!folders.length && !links.length) return;
+    const collapsedRoot = Boolean(ui.bookmarksCollapsed);
+    this.railEl.append(el("div", { class: "pbx-menu-sep" }));
+    const rootExpand = el("span", {
+      class: "pbx-rail-expand",
+      attrs: {
+        role: "button", tabindex: "0",
+        "aria-expanded": String(!collapsedRoot),
+        "aria-label": collapsedRoot ? t("cat.expand") : t("cat.collapse"),
+        title: collapsedRoot ? t("cat.expand") : t("cat.collapse"),
+      },
+      on: {
+        click: (ev: MouseEvent) => {
+          ev.stopPropagation();
+          ev.preventDefault();
+          this.host.ui.bookmarksCollapsed = !collapsedRoot;
+          this.host.saveUI();
+          this.renderRail();
+        },
+      },
+    }, [icon("chevronRight")]);
+    this.railEl.append(el("button", {
+      class: "pbx-rail-item pbx-bookmark-root",
+      attrs: { type: "button", "aria-current": String(this.bookmarkFolderId === null) },
+      dataset: { railAction: "bookmarks-root" },
+    }, [
+      rootExpand,
+      icon("bookmark"),
+      el("span", { class: "pbx-rail-label", text: t("bookmarks.title") }),
+      el("span", { class: "pbx-count", text: String(links.length) }),
+    ]));
+    if (collapsedRoot) return;
+    const collapsed = this.collapsedIds();
+    const linkCountOf = (folderId: string): number => {
+      const ids = new Set([folderId, ...descendantIds(state.categories, folderId)]);
+      return links.filter((l) => l.folderId && ids.has(l.folderId)).length;
+    };
+    const renderFolder = (folder: Category, depth: number) => {
+      const children = childCategories(folders, folder.id);
+      const isCollapsed = collapsed.has(folder.id);
+      const node = el("button", {
+        class: "pbx-rail-item",
+        attrs: {
+          type: "button",
+          "aria-current": String(this.bookmarkFolderId === folder.id),
+          style: `padding-left:${8 + depth * 14}px`,
+          title: t("bookmarks.linkCount", { count: linkCountOf(folder.id) }),
+        },
+        dataset: { bookmarkFolder: folder.id },
+      }, [
+        children.length
+          ? el("span", {
+              class: "pbx-rail-expand",
+              attrs: { role: "button", tabindex: "0", "aria-expanded": String(!isCollapsed), "aria-label": isCollapsed ? t("cat.expand") : t("cat.collapse") },
+              dataset: { expandId: folder.id },
+            }, [icon("chevronRight")])
+          : el("span", { class: "pbx-rail-expand is-leaf" }, [icon("chevronRight")]),
+        icon("folder"),
+        el("span", { class: "pbx-rail-label", text: folder.name }),
+        el("span", { class: "pbx-count", text: String(linkCountOf(folder.id)) }),
+      ]);
+      node.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        openMenu(node, [
+          {
+            label: t("bookmarks.deleteFolder"), danger: true,
+            onSelect: async () => {
+              const count = linkCountOf(folder.id);
+              const yes = await confirmDialog(
+                t("bookmarks.deleteFolder"),
+                t("bookmarks.deleteFolderConfirm", { name: folder.name, count }),
+                t("bookmarks.deleteFolder"), t("edit.cancel"));
+              if (!yes) return;
+              this.host.store.removeBookmarkFolder(folder.id);
+              if (this.bookmarkFolderId === folder.id) this.bookmarkFolderId = null;
+              this.render();
+            },
+          },
+        ]);
+      });
+      this.railEl.append(node);
+      if (!isCollapsed) for (const child of children) renderFolder(child, depth + 1);
+    };
+    for (const folder of childCategories(folders, undefined)) renderFolder(folder, 1);
   }
 
   private countOf(categoryId: string): number {
@@ -327,7 +497,13 @@ export class Panel {
         this.countCache.set(ALL_VIEW, (this.countCache.get(ALL_VIEW) || 0) + 1);
       }
     }
-    return this.countCache.get(categoryId) || 0;
+    if (categoryId === ALL_VIEW) return this.countCache.get(ALL_VIEW) || 0;
+    // 父级计数含全部子级
+    let total = this.countCache.get(categoryId) || 0;
+    for (const id of descendantIds(stateOf(this.host).categories, categoryId)) {
+      total += this.countCache.get(id) || 0;
+    }
+    return total;
   }
 
   private selectedTags(): string[] {
@@ -344,6 +520,7 @@ export class Panel {
   }
 
   private applyCategory(id: string): void {
+    this.bookmarkFolderId = undefined;
     this.host.ui.activeCategoryId = id;
     this.activeIndex = -1;
     this.selection.clear();
@@ -355,6 +532,7 @@ export class Panel {
     // 打开最近删除时也清理超过 90 天的条目（启动时已清一次）
     const purged = this.host.store.purgeExpiredDeleted();
     if (purged) this.host.toast(this.host.t("toast.purged", { count: purged }));
+    this.bookmarkFolderId = undefined;
     this.host.ui.activeCategoryId = DELETED_VIEW;
     this.activeIndex = -1;
     this.selection.clear();
@@ -362,20 +540,37 @@ export class Panel {
     this.render();
   }
 
-  private firstCategoryId(): string {
-    const rail = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all");
-    return rail[0]?.id || "cat_import";
-  }
-
-  private railItem(cat: Category): HTMLElement {
+  private railItem(cat: Category, depth = 1): HTMLElement {
     const { ui } = this.host;
-    const active = ui.activeCategoryId === cat.id;
+    const state = stateOf(this.host);
+    const active = this.bookmarkFolderId === undefined && ui.activeCategoryId === cat.id;
+    const children = childCategories(
+      state.categories.filter((c) => c.kind !== "bookmark-folder"), cat.id);
+    const isCollapsed = this.collapsedIds().has(cat.id);
     const node = el("button", {
       class: "pbx-rail-item",
-      attrs: { type: "button", "aria-current": String(active), "aria-label": this.host.t("aria.tab", { name: categoryName(cat, this.host.locale) }) },
+      attrs: {
+        type: "button",
+        "aria-current": String(active),
+        "aria-label": this.host.t("aria.tab", { name: categoryName(cat, this.host.locale) }),
+        style: `padding-left:${8 + (depth - 1) * 14}px`,
+        ...(cat.url ? { title: cat.url } : {}),
+      },
       dataset: { catId: cat.id },
     }, [
+      children.length
+        ? el("span", {
+            class: "pbx-rail-expand",
+            attrs: {
+              role: "button", tabindex: "0",
+              "aria-expanded": String(!isCollapsed),
+              "aria-label": isCollapsed ? this.host.t("cat.expand") : this.host.t("cat.collapse"),
+            },
+            dataset: { expandId: cat.id },
+          }, [icon("chevronRight")])
+        : el("span", { class: "pbx-rail-expand is-leaf" }, [icon("chevronRight")]),
       el("span", { class: "pbx-rail-label", text: categoryName(cat, this.host.locale) }),
+      cat.url ? el("span", { class: "pbx-ext" }, [icon("external")]) : null,
       // #11 分类置顶固定小图标（数字左边）
       el("span", {
         class: `pbx-pin${cat.pinned ? " is-pinned" : ""}`,
@@ -387,17 +582,26 @@ export class Panel {
       }, [icon(cat.pinned ? "pinFilled" : "pin")]),
       el("span", { class: "pbx-count", text: String(this.countOf(cat.id)) }),
     ]);
-    // #3 导航右键：重命名 / 上移 / 下移 / 删除
+    // 导航右键：新建 / 新建子分类 / 编辑（名称·链接·父级）/ 上移 / 下移 / 删除
     node.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
       const t = this.host.t;
       const items = [
         { label: t("menu.new"), onSelect: () => void this.addCategory() },
-        { separator: true, label: "", onSelect: () => {} },
-        { label: t("menu.rename"), onSelect: () => void this.renameCategory(cat) },
+      ] as any[];
+      const canHaveChild = (!cat.builtin || cat.builtin === "primary")
+        && categoryDepth(state.categories, cat.id) < MAX_CATEGORY_DEPTH;
+      if (canHaveChild) {
+        items.push({ label: t("cat.addChild"), onSelect: () => void this.addCategory(cat.id) });
+      }
+      items.push({ separator: true, label: "", onSelect: () => {} });
+      if (cat.builtin !== "all" && cat.builtin !== "quick" && cat.builtin !== "import") {
+        items.push({ label: t("cat.edit"), onSelect: () => void this.editCategory(cat) });
+      }
+      items.push(
         { label: t("menu.moveUp"), onSelect: () => this.shiftCategory(cat, -1) },
         { label: t("menu.moveDown"), onSelect: () => this.shiftCategory(cat, 1) },
-      ] as any[];
+      );
       // #4 仅「全部 / 快捷区 / 新导入」不可删除；预置分类与新增分类都可删
       const deletable = cat.builtin !== "all" && cat.builtin !== "quick" && cat.builtin !== "import";
       if (deletable) {
@@ -406,7 +610,7 @@ export class Panel {
       }
       openMenu(node, items);
     });
-    // #7 跨分类拖拽目标高亮
+    // #7 跨分类拖拽目标高亮（卡片可归属任意级分类）
     node.addEventListener("dragover", (ev) => {
       if (!this.dragCardId || cat.builtin === "all") return;
       ev.preventDefault();
@@ -518,13 +722,13 @@ export class Panel {
       menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
     if (!groups.length) menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.empty") }));
-    // 挂到 body 用 fixed 定位，避开 .pbx-panel 的 overflow:hidden 裁剪；统一走浮层定位器
-    document.body.append(menu);
+    // 挂顶层容器 + 视口定位翻转：不被面板 overflow 裁剪、不被遮罩盖住（v3.2 修复全部标签下拉无选项）
+    mountTopLayer(menu);
     this.tagMenu = menu;
     const trigger = this.tagSelect.querySelector<HTMLElement>(".pbx-tag-trigger");
     const reposition = () => {
       if (menu.isConnected && trigger) {
-        placePopover(menu, trigger.getBoundingClientRect(), { gap: 6, bounds: this.root.getBoundingClientRect() });
+        placePopover(menu, trigger.getBoundingClientRect(), { gap: 6 });
       }
     };
     reposition();
@@ -561,23 +765,110 @@ export class Panel {
     );
   }
 
+  /** 当前收藏夹视图的链接（根=全部，文件夹=该层及子文件夹全部链接） */
+  private bookmarkLinks(): LinkItem[] {
+    const state = stateOf(this.host);
+    const links = state.links || [];
+    if (this.bookmarkFolderId === undefined) return [];
+    if (this.bookmarkFolderId === null) return [...links].sort((a, b) => a.order - b.order);
+    const ids = new Set([this.bookmarkFolderId, ...descendantIds(state.categories, this.bookmarkFolderId)]);
+    return links.filter((l) => l.folderId && ids.has(l.folderId)).sort((a, b) => a.order - b.order);
+  }
+
+  /** 搜索命中的收藏夹链接（与卡片同出结果，带 🔗 标记） */
+  private matchedLinks(): LinkItem[] {
+    if (!this.query.trim() || this.host.ui.bookmarksHidden) return [];
+    return searchLinks(stateOf(this.host).links || [], this.query);
+  }
+
+  private linkRow(link: LinkItem): HTMLElement {
+    const t = this.host.t;
+    const row = el("button", {
+      class: "pbx-link-row",
+      attrs: { type: "button", title: link.url, "aria-label": link.title },
+      on: {
+        click: () => {
+          // 新窗口打开，面板不关
+          window.open(link.url, "_blank", "noopener,noreferrer");
+        },
+      },
+    }, [
+      icon("globe"),
+      el("span", { class: "pbx-link-main" }, [
+        el("span", { class: "pbx-link-title" }, [highlight(link.title, this.query)]),
+        el("span", { class: "pbx-link-domain", text: linkDomain(link.url) }),
+      ]),
+      el("span", { class: "pbx-link-mark", attrs: { "aria-hidden": "true" }, text: "🔗" }),
+    ]);
+    row.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      openMenu(row, [
+        {
+          label: t("bookmarks.copyUrl"),
+          onSelect: async () => {
+            try {
+              await navigator.clipboard.writeText(link.url);
+              this.host.toast(t("toast.urlCopied"));
+            } catch {
+              this.host.toast(t("toast.copyFail"));
+            }
+          },
+        },
+        {
+          label: t("bookmarks.rename"),
+          onSelect: async () => {
+            const name = await promptDialog(t("bookmarks.rename"), t("edit.field.title"), link.title, t("edit.save"), t("edit.cancel"));
+            if (!name) return;
+            try {
+              this.host.store.renameLink(link.id, name);
+              this.render();
+            } catch (error) {
+              this.host.toast(String((error as Error).message || error));
+            }
+          },
+        },
+        { separator: true, label: "", onSelect: () => {} },
+        {
+          label: t("bookmarks.deleteLink"), danger: true,
+          onSelect: () => {
+            this.host.store.removeLink(link.id);
+            this.render();
+          },
+        },
+      ]);
+    });
+    return row;
+  }
+
   private renderList(): void {
     const { ui, t } = this.host;
     this.favCache = null;
     this.listEl.replaceChildren();
-    if (ui.activeCategoryId === DELETED_VIEW) return this.renderDeleted();
+    if (this.bookmarkFolderId !== undefined && !this.query.trim()) {
+      const links = this.bookmarkLinks();
+      if (!links.length) {
+        this.listEl.append(el("div", { class: "pbx-empty" }, [
+          el("div", { class: "pbx-empty-title", text: t("bookmarks.empty") }),
+        ]));
+        return;
+      }
+      for (const link of links) this.listEl.append(this.linkRow(link));
+      return;
+    }
+    if (ui.activeCategoryId === DELETED_VIEW && this.bookmarkFolderId === undefined) return this.renderDeleted();
     const cards = this.currentCards();
+    const links = this.matchedLinks();
     if (this.activeIndex >= cards.length) this.activeIndex = cards.length - 1;
 
     // 视图签名变化（切分类 / 搜索 / 标签 / 排序）时重置窗口并回到顶部
-    const key = [ui.activeCategoryId, this.query, this.selectedTags().join(","), ui.badgeFilter].join("\u0001");
+    const key = [ui.activeCategoryId, this.query, this.selectedTags().join(","), ui.badgeFilter, String(this.bookmarkFolderId)].join("\u0001");
     if (key !== this.viewKey) {
       this.viewKey = key;
       this.renderedLimit = 0;
       this.listEl.scrollTop = 0;
     }
 
-    if (!cards.length) {
+    if (!cards.length && !links.length) {
       this.listEl.append(el("div", { class: "pbx-empty" }, [
         el("div", { class: "pbx-empty-title", text: this.query || this.selectedTags().length || ui.badgeFilter ? t("card.empty.search") : t("card.empty.title") }),
         el("div", { text: this.query || this.selectedTags().length || ui.badgeFilter ? "" : t("card.empty.desc") }),
@@ -591,6 +882,8 @@ export class Panel {
     const limit = windowLimit(cards.length, Panel.WINDOW_THRESHOLD, Panel.PAGE, this.renderedLimit);
     this.renderedLimit = limit;
     for (let i = 0; i < limit; i++) this.listEl.append(this.cardRow(cards[i], i));
+    // 搜索命中的收藏夹链接与卡片同出（🔗 标记区分）
+    for (const link of links) this.listEl.append(this.linkRow(link));
   }
 
   private isFavorited(card: Card): boolean {
@@ -676,7 +969,6 @@ export class Panel {
         el("button", {
           class: "pbx-preview-btn",
           attrs: { type: "button", title: t("preview.button"), "aria-label": t("preview.aria", { title }) },
-          text: t("preview.button"),
           on: {
             click: (ev: MouseEvent) => {
               ev.stopPropagation();
@@ -684,7 +976,7 @@ export class Panel {
               this.openPreview(card);
             },
           },
-        }),
+        }, [icon("eye")]),
         iconButton(this.isFavorited(card) ? "starFilled" : "star", t("aria.favorite"), (ev) => {
           ev.stopPropagation();
           this.toggleFavorite(card);
@@ -921,9 +1213,11 @@ export class Panel {
       );
       return;
     }
-    const count = this.host.ui.activeCategoryId === DELETED_VIEW
-      ? recentlyDeleted(stateOf(this.host)).length
-      : this.currentCards().length;
+    const count = this.bookmarkFolderId !== undefined && !this.query.trim()
+      ? this.bookmarkLinks().length
+      : this.host.ui.activeCategoryId === DELETED_VIEW && this.bookmarkFolderId === undefined
+        ? recentlyDeleted(stateOf(this.host)).length
+        : this.currentCards().length + this.matchedLinks().length;
     this.footEl.replaceChildren(
       el("span", { class: "pbx-sub", text: t("count.total", { count }) }),
       el("span", { class: "pbx-grow" }),
@@ -940,7 +1234,7 @@ export class Panel {
         on: { click: () => this.host.onEdit(null) },
       }, [icon("plus"), el("span", { class: "pbx-btn-label", text: t("menu.new") })]),
     );
-    if (this.host.ui.activeCategoryId === DELETED_VIEW && count > 0) {
+    if (this.bookmarkFolderId === undefined && this.host.ui.activeCategoryId === DELETED_VIEW && count > 0) {
       this.footEl.append(el("button", {
         class: "pbx-btn",
         attrs: { type: "button" },
@@ -960,11 +1254,11 @@ export class Panel {
   // ---------- 批量 ----------
   private batchMove(ids: string[]): void {
     const t = this.host.t;
-    const targets = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all");
+    const options = categorySelectOptions(stateOf(this.host), this.host.locale);
     const select = appleSelect({
       label: t("batch.move"),
-      options: targets.map((cat) => ({ value: cat.id, label: categoryName(cat, this.host.locale) })),
-      value: targets[0]?.id || "",
+      options,
+      value: options[0]?.value || "",
     });
     const overlay = openOverlay({ label: t("batch.move"), onClose: () => {} });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
@@ -1243,10 +1537,7 @@ export class Panel {
       const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: title, "aria-label": t("edit.field.title") } }) as HTMLInputElement;
       const categorySelect = appleSelect({
         label: t("edit.field.category"),
-        options: categories.map((cat) => ({
-          value: cat.id,
-          label: categoryName(cat, locale),
-        })),
+        options: categorySelectOptions(stateOf(this.host), locale),
         value: categories.some((c) => c.id === card.categoryId) ? card.categoryId : (categories[0]?.id || "cat_import"),
       });
       const tagInput = el("input", {
@@ -1403,11 +1694,13 @@ export class Panel {
 
   private moveCard(card: Card): void {
     const t = this.host.t;
-    const targets = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all" && c.id !== card.categoryId);
+    const options = categorySelectOptions(stateOf(this.host), this.host.locale, {
+      excludeIds: new Set([card.categoryId]),
+    });
     const select = appleSelect({
       label: t("menu.move"),
-      options: targets.map((cat) => ({ value: cat.id, label: categoryName(cat, this.host.locale) })),
-      value: targets[0]?.id || "",
+      options,
+      value: options[0]?.value || "",
     });
     const overlay = openOverlay({ label: t("menu.move"), onClose: () => {} });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
@@ -1423,62 +1716,180 @@ export class Panel {
     ]));
   }
 
-  // #8：window.prompt 在宿主 webview 里常被禁用 → 自建输入弹窗
-  private async addCategory(): Promise<void> {
+  /** 父分类下拉选项：无（顶级）+ 深度 <5 的普通分类（层级缩进），排除自身及子孙 */
+  private parentOptions(excludeId?: string): Array<{ value: string; label: string }> {
     const t = this.host.t;
-    const name = await promptDialog(t("cat.add.title"), t("edit.field.title"), "", t("edit.save"), t("edit.cancel"));
-    if (!name) return;
-    try {
-      const cat = this.host.store.addCategory(name);
-      this.applyCategory(cat.id);
-    } catch (error) {
-      const msg = String((error as Error).message || error);
-      this.host.toast(msg === "DUP_NAME" ? t("toast.dupName") : msg === "EMPTY_NAME" ? t("toast.emptyName") : msg);
+    const state = stateOf(this.host);
+    const excluded = new Set<string>();
+    if (excludeId) {
+      excluded.add(excludeId);
+      for (const id of descendantIds(state.categories, excludeId)) excluded.add(id);
     }
+    const options = categorySelectOptions(state, this.host.locale, { excludeIds: excluded })
+      .filter((o) => {
+        const cat = state.categories.find((c) => c.id === o.value);
+        if (!cat || (cat.builtin && cat.builtin !== "primary")) return false;
+        return categoryDepth(state.categories, cat.id) < MAX_CATEGORY_DEPTH;
+      })
+      .map((o) => ({ value: o.value, label: o.label }));
+    return [{ value: "", label: t("cat.field.parentNone") }, ...options];
   }
 
-  private async renameCategory(cat: Category): Promise<void> {
+  private categoryErrorText(error: unknown): string {
     const t = this.host.t;
-    const name = await promptDialog(t("menu.rename"), t("edit.field.title"), categoryName(cat, this.host.locale), t("edit.save"), t("edit.cancel"));
-    if (!name) return;
-    try {
-      this.host.store.renameCategory(cat.id, name, this.host.locale === "en" && cat.nameEn ? "nameEn" : "name");
-      this.render();
-    } catch (error) {
-      this.host.toast(String((error as Error).message || error));
-    }
+    const msg = String((error as Error).message || error);
+    if (msg === "DUP_NAME") return t("toast.dupName");
+    if (msg === "EMPTY_NAME") return t("toast.emptyName");
+    if (msg === "INVALID_URL") return t("cat.urlInvalid");
+    if (msg === "MAX_DEPTH") return t("cat.maxDepth");
+    if (msg === "CYCLE") return t("cat.cycle");
+    return msg;
+  }
+
+  /** 新建分类（可指定父级）：名称 + 可选链接 + 父分类 */
+  private async addCategory(parentId?: string): Promise<void> {
+    const t = this.host.t;
+    const overlay = openOverlay({ label: t("cat.add.title"), onClose: () => {} });
+    const nameInput = el("input", { class: "pbx-input", attrs: { type: "text", "aria-label": t("cat.field.name") } }) as HTMLInputElement;
+    const urlInput = el("input", {
+      class: "pbx-input",
+      attrs: { type: "url", placeholder: "https://", "aria-label": t("cat.field.url") },
+    }) as HTMLInputElement;
+    const parentSelect = appleSelect({
+      label: t("cat.field.parent"),
+      options: this.parentOptions(),
+      value: parentId || "",
+    });
+    const error = el("div", { class: "pbx-error" });
+    const save = () => {
+      try {
+        const cat = this.host.store.addCategory(nameInput.value, undefined, {
+          parentId: parentSelect.value || undefined,
+          url: urlInput.value.trim() || undefined,
+        });
+        overlay.close();
+        if (cat.url) this.render();
+        else this.applyCategory(cat.id);
+      } catch (err) {
+        error.textContent = this.categoryErrorText(err);
+      }
+    };
+    nameInput.addEventListener("keydown", (ev) => { if (ev.key === "Enter") save(); });
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      dialogHead(t("cat.add.title"), t("edit.close"), () => overlay.close()),
+      el("div", { class: "pbx-dialog-body" }, [
+        el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("cat.field.name") }), nameInput]),
+        el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("cat.field.parent") }), parentSelect.root]),
+        el("div", { class: "pbx-field" }, [
+          el("label", { class: "pbx-label", text: t("cat.field.url") }),
+          urlInput,
+          el("div", { class: "pbx-sub", text: t("cat.field.urlHint") }),
+        ]),
+        error,
+      ]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => overlay.close() } }),
+        el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("edit.save"), on: { click: save } }),
+      ]),
+    ]));
+    setTimeout(() => nameInput.focus(), 0);
+  }
+
+  /** 编辑分类：名称 + 链接（可清除）+ 父分类（预置分类不可移动，只改名/链接） */
+  private async editCategory(cat: Category): Promise<void> {
+    const t = this.host.t;
+    const overlay = openOverlay({ label: t("cat.edit"), onClose: () => {} });
+    const nameInput = el("input", {
+      class: "pbx-input",
+      attrs: { type: "text", value: categoryName(cat, this.host.locale), "aria-label": t("cat.field.name") },
+    }) as HTMLInputElement;
+    const urlInput = el("input", {
+      class: "pbx-input",
+      attrs: { type: "url", placeholder: "https://", value: cat.url || "", "aria-label": t("cat.field.url") },
+    }) as HTMLInputElement;
+    const parentSelect = appleSelect({
+      label: t("cat.field.parent"),
+      options: this.parentOptions(cat.id),
+      value: cat.parentId || "",
+    });
+    if (cat.builtin) parentSelect.setDisabled(true);
+    const error = el("div", { class: "pbx-error" });
+    const save = () => {
+      try {
+        // 英文界面编辑带英文名的分类只改英文名，不把英文名写进中文 name
+        const localizedName = this.host.locale === "en" && Boolean(cat.nameEn);
+        if (localizedName) this.host.store.renameCategory(cat.id, nameInput.value, "nameEn");
+        this.host.store.updateCategory(cat.id, {
+          ...(localizedName ? {} : { name: nameInput.value }),
+          url: urlInput.value.trim() || null,
+          ...(cat.builtin ? {} : { parentId: parentSelect.value || null }),
+        });
+        overlay.close();
+        this.render();
+      } catch (err) {
+        error.textContent = this.categoryErrorText(err);
+      }
+    };
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      dialogHead(t("cat.edit"), t("edit.close"), () => overlay.close()),
+      el("div", { class: "pbx-dialog-body" }, [
+        el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("cat.field.name") }), nameInput]),
+        el("div", { class: "pbx-field" }, [el("label", { class: "pbx-label", text: t("cat.field.parent") }), parentSelect.root]),
+        el("div", { class: "pbx-field" }, [
+          el("label", { class: "pbx-label", text: t("cat.field.url") }),
+          urlInput,
+          el("div", { class: "pbx-sub", text: t("cat.field.urlHint") }),
+        ]),
+        error,
+      ]),
+      el("div", { class: "pbx-dialog-foot" }, [
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => overlay.close() } }),
+        el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("edit.save"), on: { click: save } }),
+      ]),
+    ]));
+    setTimeout(() => { nameInput.focus(); nameInput.select(); }, 0);
   }
 
   private shiftCategory(cat: Category, delta: number): void {
-    const list = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all" && c.builtin !== "import");
-    const index = list.findIndex((c) => c.id === cat.id);
-    const target = list[index + delta];
+    // 只在同级内上移/下移
+    const siblings = childCategories(
+      stateOf(this.host).categories.filter((c) => c.kind !== "bookmark-folder" && c.builtin !== "all" && c.builtin !== "import"),
+      cat.parentId,
+    );
+    const index = siblings.findIndex((c) => c.id === cat.id);
+    const target = siblings[index + delta];
     if (!target) return;
-    // 只交换 order，保持其它字段不动
     const a = stateOf(this.host).categories.find((c) => c.id === cat.id);
     const b = stateOf(this.host).categories.find((c) => c.id === target.id);
     if (!a || !b) return;
     const tmp = a.order;
     a.order = b.order;
     b.order = tmp;
+    if (a.order === b.order) a.order += delta;
     this.host.store.save();
     this.render();
   }
 
   private async deleteCategory(cat: Category): Promise<void> {
     const t = this.host.t;
-    const count = categoryCount(stateOf(this.host), cat.id);
-    const yes = await confirmDialog(t("cat.delete"), t("cat.delete.confirm", { name: categoryName(cat, this.host.locale), count }), t("cat.delete"), t("edit.cancel"));
+    const state = stateOf(this.host);
+    const hasChildren = state.categories.some((c) => c.parentId === cat.id);
+    const ownCount = state.cards.filter((c) => c.categoryId === cat.id && !c.deletedAt).length;
+    const body = hasChildren
+      ? t("cat.deleteParentConfirm", { name: categoryName(cat, this.host.locale), count: ownCount })
+      : t("cat.delete.confirm", { name: categoryName(cat, this.host.locale), count: ownCount });
+    const yes = await confirmDialog(t("cat.delete"), body, t("cat.delete"), t("edit.cancel"));
     if (!yes) return;
     try {
       // 预置分类走 removePresetCategory（升级不复活）；用户自建分类走 removeCategory
       if (cat.builtin === "primary") this.host.store.removePresetCategory(cat.id);
       else this.host.store.removeCategory(cat.id);
+      this.bookmarkFolderId = undefined;
       this.host.ui.activeCategoryId = ALL_VIEW;
       this.host.saveUI();
       this.render();
     } catch (error) {
-      this.host.toast(String((error as Error).message || error));
+      this.host.toast(this.categoryErrorText(error));
     }
   }
 
@@ -1554,11 +1965,24 @@ export class Panel {
         ]),
         group(t("settings.data"), [
           row(t("header.import"), { onSelect: closeThen(() => this.host.onImport()) }),
+          row(t("bookmarks.import"), { onSelect: closeThen(() => this.host.onImportBookmarks()) }),
           row(t("header.export") + " · " + t("header.exportMd"), { onSelect: closeThen(() => this.host.onExport("md")) }),
           row(t("header.export") + " · " + t("header.exportJson"), { onSelect: closeThen(() => this.host.onExport("json")) }),
           row(t("header.backup"), { onSelect: closeThen(() => this.host.onBackupView()) }),
           row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
           row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
+        ]),
+        group(t("settings.bookmarks"), [
+          row(t("bookmarks.hide"), {
+            checked: Boolean(this.host.ui.bookmarksHidden),
+            onSelect: () => {
+              this.host.ui.bookmarksHidden = !this.host.ui.bookmarksHidden;
+              if (this.host.ui.bookmarksHidden) this.bookmarkFolderId = undefined;
+              this.host.saveUI();
+              overlay.close();
+              this.render();
+            },
+          }),
         ]),
         group(t("settings.about"), [
           row(t("settings.version"), {
@@ -1695,10 +2119,8 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
   const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: options.card ? cardTitle(options.card, host.locale) : "" } });
   const categorySelect = appleSelect({
     label: t("edit.field.category"),
-    options: host.categories().map((cat) => ({
-      value: cat.id,
-      label: categoryName(cat, host.locale),
-    })),
+    options: categorySelectOptions(
+      { categories: host.categories(), cards: [] } as unknown as State, host.locale),
     value: options.card?.categoryId ?? host.categories()[0]?.id ?? "",
   });
   const tagInput = el("input", { class: "pbx-input", attrs: { type: "text", value: (options.card ? cardTags(options.card, host.locale, host.categories()) : []).join(", ") } });

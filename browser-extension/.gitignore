@@ -1,0 +1,3 @@
+# 本地打包产物（zip 二进制不提交；dist/ 与 dist-firefox/ 文本产物提交）
+*.zip
+node_modules/

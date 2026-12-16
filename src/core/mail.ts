@@ -34,12 +34,20 @@ export const MAIL_CLIENT_ROUTE_TIMEOUT_MS = 15000;
 export const MAIL_HOST_TIMEOUT_MS = 40000;
 
 /**
+ * 发送流水线阶段：export 生成备份内容 → encode base64 → serialize 请求体 → fetch 发请求。
+ * fetch 之前的阶段抛错与通道无关，绝不能误分类为 unreachable
+ * （v3.1.0 真机故障：异常卡片让导出抛 TypeError，却提示「通道路径不可达」）。
+ */
+export type MailSendStage = "export" | "encode" | "serialize" | "fetch";
+
+/**
  * 一次发送/验证尝试的真实失败类别（与探活类别严格分离）。
- * 界面文案只能由本次尝试的 status/code/抛错决定，绝不能借用探活结果：
- * 探活 ok 时发送抛错是 "unreachable"，不是「通道正常」。
+ * 界面文案只能由本次尝试的 stage/status/code/抛错决定，绝不能借用探活结果：
+ * 探活 ok 时 fetch 抛错是 "unreachable"，导出抛错是 "export-failed"，都不是「通道正常」。
  */
 export type MailFailureKind =
-  | "unreachable"      // fetch 抛错：本地路由路径不可达
+  | "export-failed"    // fetch 前生成备份/编码/序列化失败：备份内容生成失败
+  | "unreachable"      // fetch 本身抛错：本地路由路径不可达
   | "timeout"          // 客户端 AbortController 超时或 host 回 MAIL_TIMEOUT
   | "not-registered"   // HTTP 404
   | "guard-blocked"    // HTTP 403
@@ -60,7 +68,10 @@ export function classifyMailSendFailure(input: {
   errorName?: string;
   status?: number;
   code?: string;
+  stage?: MailSendStage;
 }): MailFailureKind {
+  // fetch 前阶段（导出/编码/序列化）失败：与通道无关，单独分类
+  if (input.stage && input.stage !== "fetch") return "export-failed";
   if (input.timedOut || input.errorName === "TimeoutError" || input.errorName === "AbortError") return "timeout";
   if (input.threw) return "unreachable";
   const code = String(input.code || "").toUpperCase();
@@ -77,6 +88,35 @@ export function classifyMailSendFailure(input: {
   if (input.status === 400) return "bad-request";
   if (typeof input.status === "number" && input.status >= 400) return "http-error";
   return "send-failed";
+}
+
+/**
+ * 发送/保存失败类别 → 界面文案键映射。只看本次尝试的 kind/status/code，
+ * 与探活结果无关：fetch 抛错显示「路径不可达/超时」，
+ * 导出阶段失败显示「备份内容生成失败」，永不显示「通道正常」。
+ */
+export function mailFailureMessage(
+  t: (key: string) => string,
+  kind?: MailFailureKind,
+  status?: number,
+  code?: string,
+): string {
+  switch (kind) {
+    case "export-failed": return t("mail.errExportFailed");
+    case "unreachable": return t("mail.routeUnreachable");
+    case "timeout": return t("mail.errTimeout");
+    case "not-registered": return t("mail.routeNotRegistered");
+    case "guard-blocked": return t("mail.routeGuardBlocked");
+    case "mail-unavailable": return t("mail.routeMailUnavailable");
+    case "auth": return t("mail.errAuth");
+    case "connect": return t("mail.errConnect");
+    case "tls": return code === "BAD_TLS_COMBO" ? t("mail.errTlsCombo") : t("mail.errTls");
+    case "rejected": return t("mail.errRejected");
+    case "no-saved-config": return t("mail.noSaved");
+    case "too-large": return t("mail.tooLarge");
+    case "bad-request": return t("mail.badSmtp");
+    default: return status ? `${t("mail.failed")} (HTTP ${status})` : t("mail.failed");
+  }
 }
 
 /** 探活类别 → 状态色调：正常绿、其余红（进行中由界面用 info） */
@@ -108,6 +148,104 @@ export function maskEmail(email: string): string {
   const at = (email || "").indexOf("@");
   if (at <= 0) return email ? "***" : "";
   return `${email[0]}***${email.slice(at)}`;
+}
+
+/** 带阶段标记的发送前错误：上层据 stage 分类，诊断记录失败阶段 */
+export interface MailStageError extends Error {
+  stage: MailSendStage;
+  cause?: unknown;
+}
+
+export function mailStageError(stage: MailSendStage, cause: unknown): MailStageError {
+  const err = new Error(
+    cause instanceof Error ? cause.message : String(cause ?? "MAIL_STAGE_FAILED"),
+  ) as MailStageError;
+  err.name = cause instanceof Error && cause.name ? cause.name : "Error";
+  err.stage = stage;
+  err.cause = cause;
+  return err;
+}
+
+export function mailErrorStage(error: unknown): MailSendStage | undefined {
+  const stage = (error as any)?.stage;
+  return stage === "export" || stage === "encode" || stage === "serialize" || stage === "fetch"
+    ? stage
+    : undefined;
+}
+
+/**
+ * 诊断用脱敏错误信息：只保留错误名与截断后的 message，
+ * 邮箱、疑似授权码/长令牌一律打码，绝不带卡片正文与凭证。
+ */
+export function sanitizeMailDiagnosticError(error: unknown): { errorName: string; errorMessage: string } {
+  const errorName = error instanceof Error && error.name ? String(error.name) : "Error";
+  let message = error instanceof Error ? String(error.message || "") : String(error ?? "");
+  message = message
+    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "[email]")
+    .replace(/(pass(?:word)?|授权码|token|secret)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(/[A-Za-z0-9+/=_-]{24,}/g, "[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 160);
+  return { errorName, errorMessage: message };
+}
+
+/** UTF-8 文本 → base64（分块，避免大备份触发参数上限） */
+export function bytesToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+/**
+ * 分阶段准备邮件附件：
+ * - verifyOnly 只验连接，绝不生成备份快照（异常卡片不能挡住验证连接）；
+ * - 正式发送先 export 生成 md/json，再 encode 为 base64；
+ * - 任一阶段抛错都带 stage 标记抛出，上层分类为 export-failed 而非 unreachable。
+ */
+export function prepareMailAttachments(input: {
+  verifyOnly: boolean;
+  stamp: string;
+  testBody: string;
+  snapshot: () => { md: string; json: string };
+}): MailAttachment[] {
+  if (input.verifyOnly) {
+    try {
+      return [{ filename: "promptbox-test.md", content: bytesToBase64(input.testBody) }];
+    } catch (error) {
+      throw mailStageError("encode", error);
+    }
+  }
+  let content: { md: string; json: string };
+  try {
+    content = input.snapshot();
+    if (!content || typeof content.md !== "string" || typeof content.json !== "string") {
+      throw new TypeError("backup snapshot is not text");
+    }
+  } catch (error) {
+    throw mailStageError("export", error);
+  }
+  try {
+    return [
+      { filename: `promptbox-${input.stamp}.md`, content: bytesToBase64(content.md) },
+      { filename: `promptbox-${input.stamp}.json`, content: bytesToBase64(content.json) },
+    ];
+  } catch (error) {
+    throw mailStageError("encode", error);
+  }
+}
+
+/** 序列化发送请求体：循环引用等在此抛错，标记 serialize 阶段 */
+export function serializeMailPayload(payload: unknown): string {
+  try {
+    return JSON.stringify(payload);
+  } catch (error) {
+    throw mailStageError("serialize", error);
+  }
 }
 /** md + json 两份备份的 base64，留出足够余量 */
 export const MAIL_MAX_BODY = 8 * 1024 * 1024;

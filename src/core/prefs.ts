@@ -34,6 +34,9 @@ export function defaultUI() {
     sortByCategory: {}, // 缺省按使用频率降序；拖拽后写 manual
     layoutMode: "standard", // "standard" | "compact"
     lastPreviewInsertMode: "replace", // 预览界面上次追加/替换选择
+    collapsedCategoryIds: [], // v3.2 侧栏收起的多级分类/收藏夹文件夹
+    bookmarksCollapsed: false, // v3.2 收藏夹根节点收起
+    bookmarksHidden: false, // v3.2 设置隐藏收藏夹区
   };
 }
 

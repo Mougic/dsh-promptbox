@@ -44,3 +44,7 @@ Thumbs.db
 
 # Trae / IDE planning artifacts
 .trae/
+
+# 图标 png 由构建生成，不提交二进制
+browser-extension/dist/icons/
+browser-extension/dist-firefox/icons/

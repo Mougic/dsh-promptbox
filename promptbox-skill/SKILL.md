@@ -57,7 +57,7 @@ node scripts/promptbox.mjs export --format=md --out=/path/promptbox.md
 node scripts/promptbox.mjs import /path/插件导出的文件.json   # 或 .md
 ```
 
-格式与 DSH-PromptBox 插件 `transfer.ts` 兼容：导出的文件可导入插件，插件导出的文件可导入这里（预置卡自动跳过不重复，新增的进自定义卡）。两边**不自动同步**，靠手动导入导出互通。
+v3.2 数据格式兼容：分类 `parentId`/`url`/`kind` 与收藏夹 `links` 导入导出不丢（skill 不做层级 UI，`custom-cards.json` 有分类/链接时为 `{cards, categories, links}` 对象格式，旧数组格式仍可读）。格式与 DSH-PromptBox 插件 `transfer.ts` 兼容：导出的文件可导入插件，插件导出的文件可导入这里（预置卡自动跳过不重复，新增的进自定义卡）。两边**不自动同步**，靠手动导入导出互通。
 
 ### 5. AI提示词格式
 

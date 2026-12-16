@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // promptbox.mjs — PromptBox skill CLI（无第三方依赖）
 // 数据：data/presets.json（预置 35 张，只读）+ data/custom-cards.json（自定义卡，读写）
+// 变量语法与插件一致；v3.2 数据格式兼容：分类 parentId/url/kind 与收藏夹 links 导入导出不丢（不做层级 UI）
 // 变量语法与插件 v3.1.0 一致：{{变量}} / {{变量=默认}} / {{变量=[选项1|选项2]}} / {{$date}} / {{$time}}
 import { readFileSync, writeFileSync, existsSync} from "node:fs";
 import { dirname, join} from "node:path";
@@ -10,18 +11,53 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const PRESETS = JSON.parse(readFileSync(join(ROOT, "data/presets.json"), "utf8"));
 const CUSTOM_PATH = join(ROOT, "data/custom-cards.json");
 
-function loadCustom() {
-if (!existsSync(CUSTOM_PATH)) return [];
-try { const d = JSON.parse(readFileSync(CUSTOM_PATH, "utf8")); return Array.isArray(d)? d: (d.cards || []);}
-catch { return [];}
+// v3.2：custom-cards.json 可为旧数组格式，或 {cards, categories, links} 对象格式（分类层级/链接/收藏夹）
+function loadStore() {
+if (!existsSync(CUSTOM_PATH)) return { cards: [], categories: [], links: []};
+try { const d = JSON.parse(readFileSync(CUSTOM_PATH, "utf8"));
+if (Array.isArray(d)) return { cards: d, categories: [], links: []};
+return { cards: d.cards || [], categories: d.categories || [], links: d.links || []};}
+catch { return { cards: [], categories: [], links: []};}
 }
-function saveCustom(cards) { writeFileSync(CUSTOM_PATH, JSON.stringify(cards, null, 2) + "\n");}
+function loadCustom() { return loadStore().cards;}
+function saveStore(store) {
+const out = (store.categories?.length || store.links?.length)
+? { cards: store.cards, categories: store.categories || [], links: store.links || []}
+: store.cards;
+writeFileSync(CUSTOM_PATH, JSON.stringify(out, null, 2) + "\n");
+}
+function saveCustom(cards) { const store = loadStore(); store.cards = cards; saveStore(store);}
+function validUrl(u) { try { const x = new URL(String(u || "")); return (x.protocol === "http:" || x.protocol === "https:")? x.href: null;} catch { return null;}}
+// 合并导入的分类/链接进本地存储：按 id/网址去重，保留 parentId/url/kind，不丢层级
+function mergeCategoriesLinks(store, categories, links) {
+const byId = new Map(store.categories.map(c => [c.id, c]));
+for (const c of categories || []) {
+if (!c || !c.id || !c.name || PRESETS.categories.some(x => x.id === c.id)) continue;
+const clean = { id: String(c.id), name: String(c.name), order: c.order || 0};
+if (c.nameEn) clean.nameEn = c.nameEn;
+if (c.parentId) clean.parentId = String(c.parentId);
+const url = c.url? validUrl(c.url): null; if (url) clean.url = url;
+if (c.kind === "bookmark-folder") clean.kind = "bookmark-folder";
+if (c.builtin) clean.builtin = c.builtin;
+if (!byId.has(clean.id)) { store.categories.push(clean); byId.set(clean.id, clean);}
+}
+const seenUrls = new Set(store.links.map(l => l.url));
+for (const l of links || []) {
+const url = l? validUrl(l.url): null;
+if (!url || seenUrls.has(url)) continue;
+seenUrls.add(url);
+store.links.push({ id: l.id || "lnk-" + Date.now().toString(36) + "-" + store.links.length,
+title: l.title || url, url, folderId: l.folderId || null,
+order: l.order || (store.links.length + 1) * 100, createdAt: l.createdAt || Date.now(),
+...(l.source === "bookmark"? { source: "bookmark"}: {})});
+}
+}
 function allCards() {
 return [...PRESETS.cards.map(c => ({...c, source: "preset"})),
 ...loadCustom().map(c => ({...c, source: "custom"}))];
 }
 function catName(id) {
-const c = PRESETS.categories.find(x => x.id === id);
+const c = PRESETS.categories.find(x => x.id === id) || loadStore().categories.find(x => x.id === id);
 return c? c.name: (id || "未分类");
 }
 function findCard(key) {
@@ -186,9 +222,12 @@ const fmt = (opts.format || "json").toLowerCase();
 const cards = allCards();
 if (fmt === "json") {
 // 与 DSH 插件 exportJson 兼容：{version, exportedAt, categories, cards, deletedCards}
+const store = loadStore();
 const data = {
 version: 1, exportedAt: new Date().toISOString(),
-categories: PRESETS.categories.map(c => ({...c, builtin: c.id === "cat_quick"? "quick": "primary"})),
+categories: [...PRESETS.categories.map(c => ({...c, builtin: c.id === "cat_quick"? "quick": "primary"})),
+...store.categories.filter(c => !PRESETS.categories.some(x => x.id === c.id))],
+links: store.links,
 cards: cards.map(c => ({
 id: c.id, presetId: c.source === "preset"? c.id: undefined,
 categoryId: c.categoryId, title: c.title, titleEn: c.titleEn,
@@ -203,7 +242,11 @@ if (opts.out) { writeFileSync(opts.out, out + "\n"); console.log(`已导出 ${ca
 else console.log(out);
 } else if (fmt === "md" || fmt === "markdown") {
 // 与 DSH 插件 exportMarkdown 兼容格式
-const lines = ["# PromptBox Export", "{/* promptbox:meta " + JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), locale: "zh"}) + " */}", ""];
+const store = loadStore();
+const meta = { version: 1, exportedAt: new Date().toISOString(), locale: "zh"};
+if (store.categories.length) meta.categories = [...PRESETS.categories, ...store.categories];
+if (store.links.length) meta.links = store.links;
+const lines = ["# PromptBox Export", "{/* promptbox:meta " + JSON.stringify(meta).replace(/-->/g, "_ARROW_").replace(/\*\//g, "_STAR_SLASH_") + " */}", ""];
 for (const cat of PRESETS.categories) {
 const inCat = cards.filter(c => c.categoryId === cat.id);
 if (!inCat.length) continue;
@@ -233,6 +276,11 @@ if (ambiguous) lines.push("<!-- promptbox:end -->");
 lines.push("");
 }
 }
+if (store.links.length) {
+lines.push("## 收藏夹", "");
+for (const l of store.links) lines.push(`- [${String(l.title).replace(/[\[\]]/g, "")}](${l.url})`);
+lines.push("");
+}
 const out = lines.join("\n");
 if (opts.out) { writeFileSync(opts.out, out); console.log(`已导出 ${cards.length} 张到 ${opts.out}`);}
 else console.log(out);
@@ -242,15 +290,19 @@ break;
 case "import": {
 const file = pos[0]; if (!file ||!existsSync(file)) fail("用法：import <文件路径>（.json 或.md，DSH 插件导出格式）");
 const text = readFileSync(file, "utf8");
-let incoming = [];
+let incoming = [], incomingCategories = [], incomingLinks = [];
 if (file.endsWith(".json")) {
 let p; try { p = JSON.parse(text);} catch { fail("JSON 解析失败");}
 if (!Array.isArray(p.cards)) fail("不是 PromptBox JSON 格式（缺 cards 数组）");
-incoming = p.cards;
+incoming = p.cards; incomingCategories = p.categories || []; incomingLinks = p.links || [];
 } else {
 // Markdown：解析 ## 分类：/ ### 标题 / promptbox:card 元数据 / **输入**：
 let cat = null, cur = null;
 for (const line of text.split("\n")) {
+const metaMatch = line.match(/promptbox:meta\s+([\s\S]*?)\s*\*\//);
+if (metaMatch) { try { const meta = JSON.parse(metaMatch[1].replace(/_ARROW_/g, "-->").replace(/_STAR_SLASH_/g, "*/"));
+incomingCategories = meta.categories || []; incomingLinks = meta.links || [];} catch {} continue;}
+if (line.startsWith("## 收藏夹")) { cur = null; cat = null; continue;}
 if (line.startsWith("## 分类：")) { cat = line.slice(6).trim(); cur = null; continue;}
 if (line.startsWith("### ")) { cur = { title: line.slice(4).trim(), categoryName: cat, prompt: "", tags: []}; incoming.push(cur); continue;}
 if (!cur) continue;
@@ -269,17 +321,20 @@ if (line.endsWith("】")) cur._open = false;
 }
 }
 }
-const custom = loadCustom();
+const store = loadStore();
+mergeCategoriesLinks(store, incomingCategories, incomingLinks);
+const custom = store.cards;
 const presetIds = new Set(PRESETS.cards.map(c => c.id));
 let added = 0, skipped = 0;
 for (const c of incoming) {
 if (!c.title ||!c.prompt) { skipped++; continue;}
 if (c.presetId && presetIds.has(c.presetId)) { skipped++; continue;} // 预置已有，不重复导入
 if (custom.some(x => x.title === c.title && x.prompt === c.prompt)) { skipped++; continue;}
-const cat = PRESETS.categories.find(x => x.id === c.categoryId || x.name === c.categoryName);
+const cat = PRESETS.categories.find(x => x.id === c.categoryId || x.name === c.categoryName)
+|| store.categories.find(x => x.id === c.categoryId || x.name === c.categoryName);
 custom.push({
 id: "custom-" + Date.now().toString(36) + "-" + added,
-categoryId: cat? cat.id: "custom",
+categoryId: cat? cat.id: (c.categoryId || "custom"),
 title: c.title, titleEn: c.titleEn || "",
 prompt: c.prompt, promptEn: c.promptEn || "",
 tags: c.tags || c.badges || [], tagsEn: c.tagsEn || c.badgesEn || [],
@@ -287,8 +342,8 @@ order: 1000 + custom.length, createdAt: Date.now(), updatedAt: Date.now(),
 });
 added++;
 }
-saveCustom(custom);
-console.log(`导入完成：新增自定义卡 ${added} 张，跳过 ${skipped} 张（预置已有/重复/无正文）`);
+store.cards = custom; saveStore(store);
+console.log(`导入完成：新增自定义卡 ${added} 张，跳过 ${skipped} 张（预置已有/重复/无正文）；分类 ${store.categories.length} 个、链接 ${store.links.length} 个已保留`);
 break;
 }
 default:

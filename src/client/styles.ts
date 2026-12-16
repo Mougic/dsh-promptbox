@@ -44,6 +44,11 @@ export const CSS = `
   --pbx-shadow: var(--pbx-shadow-2);
   --pbx-ring: 0 0 0 3.5px color-mix(in srgb, var(--pbx-accent) 26%, transparent);
 
+  /* z-index 层级表：遮罩 < 下拉/菜单 < Toast（与 ui.ts Z_INDEX 一致） */
+  --pbx-z-overlay: 2147483000;
+  --pbx-z-dropdown: 2147483600;
+  --pbx-z-toast: 2147483700;
+
   --pbx-spring: cubic-bezier(0.32, 0.72, 0, 1);
   --pbx-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
 
@@ -95,7 +100,7 @@ export const CSS = `
 
 /* ---------- 浮层 / 面板 ---------- */
 .pbx-overlay {
-  position: fixed; inset: 0; z-index: 2147483000;
+  position: fixed; inset: 0; z-index: var(--pbx-z-overlay);
   display: flex; align-items: center; justify-content: center; padding: 24px;
   background: color-mix(in srgb, CanvasText 22%, transparent);
   backdrop-filter: blur(3px) saturate(120%); -webkit-backdrop-filter: blur(3px) saturate(120%);
@@ -228,7 +233,7 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-tag-trigger { display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; cursor: pointer; }
 .pbx-tag-current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .pbx-tag-menu {
-  position: fixed; z-index: 30; width: 248px;
+  position: fixed; z-index: var(--pbx-z-dropdown); width: 248px;
   max-height: min(340px, calc(100dvh - 16px)); overflow: auto;
   padding: 5px; border: 0.5px solid var(--pbx-hairline); border-radius: var(--pbx-r-card);
   background: var(--pbx-panel-bg); box-shadow: var(--pbx-shadow-2);
@@ -407,7 +412,7 @@ a.pbx-link:hover { text-decoration: underline; }
 
 /* ---------- 菜单 / Toast ---------- */
 .pbx-menu {
-  position: fixed; z-index: 2147483600; min-width: 176px; padding: 5px;
+  position: fixed; z-index: var(--pbx-z-dropdown); min-width: 176px; padding: 5px;
   border-radius: var(--pbx-r-card); border: 0.5px solid var(--pbx-hairline);
   background: var(--pbx-panel-bg); box-shadow: var(--pbx-shadow-2);
   backdrop-filter: blur(32px) saturate(190%); -webkit-backdrop-filter: blur(32px) saturate(190%);
@@ -424,7 +429,7 @@ a.pbx-link:hover { text-decoration: underline; }
   background: color-mix(in srgb, var(--pbx-accent) 14%, transparent); outline: none;
 }
 .pbx-toasts {
-  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 2147483700;
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: var(--pbx-z-toast);
   display: flex; flex-direction: column; gap: 6px; align-items: center;
 }
 .pbx-toast {
@@ -595,7 +600,7 @@ a.pbx-link:hover { text-decoration: underline; }
   background: var(--pbx-accent); color: var(--pbx-accent-contrast); border-color: transparent;
 }
 .pbx-var-help-pop {
-  position: fixed; z-index: 2147483600; width: min(320px, calc(100vw - 16px));
+  position: fixed; z-index: var(--pbx-z-dropdown); width: min(320px, calc(100vw - 16px));
   padding: 14px 16px; border-radius: var(--pbx-r-card);
   border: 0.5px solid var(--pbx-hairline); background: var(--pbx-panel-bg);
   box-shadow: var(--pbx-shadow-2);
@@ -620,11 +625,12 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-preview-btn {
   display: inline-flex; align-items: center; justify-content: center;
   min-height: 32px; padding: 0 10px; border-radius: var(--pbx-r-control);
-  border: 0; background: transparent; color: var(--pbx-accent);
-  font-size: var(--pbx-fs-sm); font-weight: 500; cursor: pointer; white-space: nowrap;
+  width: 32px; padding: 0;
+  border: 0; background: transparent; color: var(--pbx-faint); cursor: pointer; white-space: nowrap;
   transition: background 100ms var(--pbx-ease), transform 100ms var(--pbx-spring);
 }
-.pbx-preview-btn:hover { background: color-mix(in srgb, var(--pbx-accent) 10%, transparent); }
+.pbx-preview-btn svg { width: 17px; height: 17px; }
+.pbx-preview-btn:hover { background: var(--pbx-surface-2); color: CanvasText; }
 .pbx-preview-btn:active { transform: scale(0.96); }
 .pbx-preview-btn:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
 .pbx-preview-dialog { width: min(720px, 94vw); }
@@ -688,6 +694,35 @@ a.pbx-link:hover { text-decoration: underline; }
   font-size: var(--pbx-fs-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word;
   max-height: 180px; overflow: auto;
 }
+
+/* ---------- v3.2 多级分类 / 外链 / 收藏夹 ---------- */
+.pbx-top-layer { position: fixed; inset: 0; z-index: var(--pbx-z-dropdown); pointer-events: none; }
+.pbx-top-layer > * { pointer-events: auto; }
+.pbx-rail-expand {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 18px; height: 24px; margin-left: -4px; border-radius: var(--pbx-r-tag);
+  color: var(--pbx-faint); cursor: pointer;
+}
+.pbx-rail-expand svg { width: 12px; height: 12px; transition: transform 160ms var(--pbx-spring); }
+.pbx-rail-expand[aria-expanded="true"] svg { transform: rotate(90deg); }
+.pbx-rail-expand.is-leaf { visibility: hidden; }
+.pbx-rail-item .pbx-ext { width: 12px; height: 12px; color: var(--pbx-faint); }
+.pbx-rail-external { color: var(--pbx-muted); }
+.pbx-bookmark-root { font-weight: 600; }
+.pbx-link-row {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px;
+  border-radius: var(--pbx-r-card); cursor: pointer; text-align: left; width: 100%;
+  border: 0; background: transparent; color: CanvasText;
+  transition: background 100ms var(--pbx-ease);
+}
+.pbx-link-row:hover { background: var(--pbx-surface); }
+.pbx-link-row:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
+.pbx-link-row > svg, .pbx-link-row > span > svg { width: 16px; height: 16px; color: var(--pbx-muted); flex: 0 0 auto; }
+.pbx-link-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pbx-link-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--pbx-fs); font-weight: 500; }
+.pbx-link-domain { font-size: var(--pbx-fs-xs); color: var(--pbx-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbx-link-mark { font-size: var(--pbx-fs-xs); flex: 0 0 auto; }
+.pbx-settings-toggle-row { cursor: pointer; }
 
 @media (prefers-reduced-motion: reduce) {
   [data-promptbox-root] *, [data-promptbox-root] *::before, [data-promptbox-root] *::after {

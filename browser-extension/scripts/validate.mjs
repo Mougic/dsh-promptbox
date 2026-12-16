@@ -1,0 +1,79 @@
+// scripts/validate.mjs — manifest 合法性与权限最小化校验（构建后运行，CI/本地均可）。
+// 校验：JSON 可解析、MV3、版本与 package.json 同步、权限白名单、
+// host_permissions/content_scripts 与 src/sites.ts 一致、引用文件齐全、
+// Firefox 含 gecko 设置而 Chrome 版不含、产物无远程代码引用。
+import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { ALL_MATCHES, SITE_ADAPTERS } from "../src/sites.ts";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+const errors = [];
+const check = (cond, message) => {
+  if (!cond) errors.push(message);
+};
+
+for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"]]) {
+  const dir = path.join(root, dirName);
+  const manifestPath = path.join(dir, "manifest.json");
+  check(existsSync(manifestPath), `${dirName}/manifest.json 不存在（先运行 npm run build:ext）`);
+  if (!existsSync(manifestPath)) continue;
+
+  let manifest;
+  try {
+    manifest = JSON.parse(await readFile(manifestPath, "utf8"));
+  } catch (e) {
+    errors.push(`${dirName}/manifest.json 不是合法 JSON：${e.message}`);
+    continue;
+  }
+
+  check(manifest.manifest_version === 3, `${dirName}: manifest_version 必须为 3`);
+  check(manifest.version === pkg.version, `${dirName}: manifest 版本 ${manifest.version} 与 package.json ${pkg.version} 不同步`);
+  check(typeof manifest.name === "string" && manifest.name.length > 0, `${dirName}: 缺少 name`);
+  check(
+    JSON.stringify(manifest.permissions) === JSON.stringify(["storage"]),
+    `${dirName}: permissions 必须仅为 ["storage"]，实际 ${JSON.stringify(manifest.permissions)}`,
+  );
+  for (const banned of ["tabs", "cookies", "activeTab", "scripting", "webRequest", "<all_urls>"]) {
+    check(!JSON.stringify(manifest).includes(`"${banned}"`), `${dirName}: 不应申请权限 ${banned}`);
+  }
+  check(
+    JSON.stringify(manifest.host_permissions) === JSON.stringify(ALL_MATCHES),
+    `${dirName}: host_permissions 与 src/sites.ts 不一致`,
+  );
+  const cs = manifest.content_scripts?.[0];
+  check(cs && JSON.stringify(cs.matches) === JSON.stringify(ALL_MATCHES), `${dirName}: content_scripts.matches 与 sites.ts 不一致`);
+  check(cs && JSON.stringify(cs.js) === JSON.stringify(["content.js"]), `${dirName}: content_scripts.js 应为 ["content.js"]`);
+  check(manifest.action?.default_popup === "popup.html", `${dirName}: action.default_popup 应为 popup.html`);
+  check(!manifest.background, `${dirName}: 本扩展不应有 background（避开 SW/event page 分歧）`);
+
+  if (browser === "firefox") {
+    check(
+      typeof manifest.browser_specific_settings?.gecko?.id === "string",
+      `${dirName}: Firefox 版必须含 browser_specific_settings.gecko.id`,
+    );
+  } else {
+    check(!manifest.browser_specific_settings, `${dirName}: Chrome 版不应含 browser_specific_settings`);
+  }
+
+  for (const f of ["content.js", "popup.js", "popup.html", "icons/icon16.png", "icons/icon48.png", "icons/icon128.png"]) {
+    check(existsSync(path.join(dir, f)), `${dirName}/${f} 缺失`);
+  }
+  // MV3 禁止远程代码：产物不应出现远程 script 引用
+  for (const f of ["content.js", "popup.js", "popup.html"]) {
+    const text = await readFile(path.join(dir, f), "utf8");
+    check(!/src\s*=\s*["']https?:\/\//.test(text), `${dirName}/${f} 含远程脚本引用`);
+    check(!/\beval\s*\(/.test(text), `${dirName}/${f} 含 eval`);
+  }
+}
+
+check(SITE_ADAPTERS.length === 7, `站点适配器应为 7 个，实际 ${SITE_ADAPTERS.length}`);
+
+if (errors.length) {
+  console.error(`validate FAILED (${errors.length}):`);
+  for (const e of errors) console.error(" - " + e);
+  process.exit(1);
+}
+console.log(`validate OK: manifest 合法，版本 ${pkg.version} 同步，权限仅 storage + ${ALL_MATCHES.length} 条站点 host 权限，7 站点适配器齐全`);

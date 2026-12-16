@@ -1,6 +1,13 @@
 // store.ts — PromptBox 数据层唯一入口（规格 2.3-2.8）
 import type { Card, State, Category } from "./types.ts";
 import { PRESET_TABS } from "./presets.ts";
+import {
+  MAX_CATEGORY_DEPTH, descendantIds, normalizeCategoryUrl,
+  repairCategoryTree, subtreeHeight, validateParentPlacement,
+} from "./categories.ts";
+import type { ParsedBookmarks } from "./bookmarks.ts";
+
+export { MAX_CATEGORY_DEPTH };
 
 export interface StorageLike {
   getItem(k: string): string | null;
@@ -46,6 +53,7 @@ export function emptyState() {
       { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import" as const, order: 999900 },
     ],
     cards: [],
+    links: [],
     dismissedPresetIds: [],
   };
 }
@@ -81,6 +89,9 @@ export function normalizeCategories(state: any): boolean {
     if (!existing.name && name) existing.name = name;
     if (!existing.nameEn && raw.nameEn) existing.nameEn = raw.nameEn;
     if (!existing.builtin && raw.builtin) existing.builtin = raw.builtin;
+    if (!existing.parentId && raw.parentId) existing.parentId = raw.parentId;
+    if (!existing.url && raw.url) existing.url = raw.url;
+    if (!existing.kind && raw.kind) existing.kind = raw.kind;
   }
   const ensure = (id: string, name: string, nameEn: string, builtin: any, order: number) => {
     const cur = map.get(id);
@@ -102,6 +113,8 @@ export function normalizeCategories(state: any): boolean {
   const next = [...map.values()]
     .filter((c) => String(c.name || "").trim() || c.builtin)
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  // v3.2：多级分类树修复（悬空父级/环/超 5 级上提/非法链接清除），旧单级数据零变化
+  repairCategoryTree(next);
   const kept = new Set(next.map((c) => c.id));
   const dropped = new Set(src.map((c: any) => c && c.id).filter((id: any) => id && !kept.has(id)));
   if (dropped.size && Array.isArray(state.cards)) {
@@ -109,8 +122,31 @@ export function normalizeCategories(state: any): boolean {
       if (card && dropped.has(card.categoryId)) card.categoryId = BUILTIN_IDS.import;
     }
   }
-  const changed = JSON.stringify(next) !== JSON.stringify(src);
+  let changed = JSON.stringify(next) !== JSON.stringify(src);
   state.categories = next;
+  // v3.2 链接项归一化：非法网址丢弃、按网址去重、悬空文件夹回收藏夹根层
+  if (Array.isArray(state.links)) {
+    const folderIds = new Set(next.filter((c) => c.kind === "bookmark-folder").map((c) => c.id));
+    const seenUrls = new Set<string>();
+    const cleanLinks: any[] = [];
+    for (const raw of state.links) {
+      if (!raw || typeof raw !== "object") continue;
+      const url = normalizeCategoryUrl(raw.url);
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+      cleanLinks.push({
+        id: String(raw.id || genId("lnk")),
+        title: asText(raw.title) || url,
+        url,
+        folderId: raw.folderId && folderIds.has(String(raw.folderId)) ? String(raw.folderId) : null,
+        order: Number.isFinite(raw.order) ? raw.order : (cleanLinks.length + 1) * 100,
+        createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
+        ...(raw.source === "bookmark" ? { source: "bookmark" } : {}),
+      });
+    }
+    if (JSON.stringify(cleanLinks) !== JSON.stringify(state.links)) changed = true;
+    state.links = cleanLinks;
+  }
   return changed;
 }
 
@@ -326,14 +362,16 @@ export class Store {
     // 标题必填（规格 3.3：空不允许保存），与 updateCard 口径一致
     if (!data || !String(data.title ?? "").trim()) throw new Error("TITLE_REQUIRED");
     const now = Date.now();
-    if (!data.categoryId || !this.state.categories.some((c) => c.id === data.categoryId)) {
+    const targetCat = this.state.categories.find((c) => c.id === data.categoryId);
+    if (!data.categoryId || !targetCat || targetCat.kind === "bookmark-folder" || targetCat.builtin === "all") {
       data.categoryId = BUILTIN_IDS.import;
     }
     const card = {
-      id: genId("pp"), title: data.title, prompt: data.prompt || "",
-      titleEn: data.titleEn, promptEn: data.promptEn,
+      id: genId("pp"), title: asText(data.title), prompt: asText(data.prompt ?? data.content),
+      titleEn: asOptionalText(data.titleEn), promptEn: asOptionalText(data.promptEn),
       categoryId: data.categoryId, tags: dedupe(data.tags || []),
-      badges: data.badges || [], badgesEn: data.badgesEn, tagsEn: data.tagsEn,
+      badges: asTextArray(data.badges), badgesEn: data.badgesEn == null ? undefined : asTextArray(data.badgesEn),
+      tagsEn: data.tagsEn == null ? undefined : asTextArray(data.tagsEn),
       order: nextOrder(this.state.cards, data.categoryId),
       createdAt: now, updatedAt: now, usageCount: 0,
       presetId: data.presetId, presetVersion: data.presetVersion,
@@ -353,19 +391,19 @@ export class Store {
   updateCard(id, patch) {
     const c = this.state.cards.find((x) => x.id === id);
     if (!c || c.deletedAt) return null;
-    if (patch.title != null) { if (!String(patch.title).trim()) return null; c.title = patch.title; } // 标题必填
-    if (patch.prompt != null) c.prompt = patch.prompt;
+    if (patch.title != null) { if (!asText(patch.title).trim()) return null; c.title = asText(patch.title); } // 标题必填
+    if (patch.prompt != null) c.prompt = asText(patch.prompt);
     // 英文字段：传字符串更新，传 null 明确清除（中文界面改过预置卡后英文对应失效）
     if (patch.titleEn === null) delete c.titleEn;
-    else if (patch.titleEn != null) c.titleEn = patch.titleEn;
+    else if (patch.titleEn != null) c.titleEn = asText(patch.titleEn);
     if (patch.promptEn === null) delete c.promptEn;
-    else if (patch.promptEn != null) c.promptEn = patch.promptEn;
+    else if (patch.promptEn != null) c.promptEn = asText(patch.promptEn);
     if (patch.tags != null) c.tags = dedupe(patch.tags);
-    if (patch.badges != null) c.badges = patch.badges;
+    if (patch.badges != null) c.badges = asTextArray(patch.badges);
     if (patch.badgesEn === null) delete c.badgesEn;
-    else if (patch.badgesEn != null) c.badgesEn = patch.badgesEn;
+    else if (patch.badgesEn != null) c.badgesEn = asTextArray(patch.badgesEn);
     if (patch.tagsEn === null) delete c.tagsEn;
-    else if (patch.tagsEn != null) c.tagsEn = patch.tagsEn;
+    else if (patch.tagsEn != null) c.tagsEn = asTextArray(patch.tagsEn);
     if (typeof patch.pinned === "boolean") c.pinned = patch.pinned;
     if (patch.categoryId != null) c.categoryId = patch.categoryId;
     if (patch.manualVars === null) delete c.manualVars; // 清除显式设置，回到自动判定
@@ -460,8 +498,10 @@ export class Store {
     if (existing) return existing;
     const copy = this.addCard({
       title: src.title, prompt: src.prompt, titleEn: src.titleEn, promptEn: src.promptEn,
-      categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges],
-      badgesEn: src.badgesEn ? [...src.badgesEn] : undefined, tagsEn: src.tagsEn ? [...src.tagsEn] : undefined,
+      categoryId: BUILTIN_IDS.quick, tags: [...(Array.isArray(src.tags) ? src.tags : [])],
+      badges: [...(Array.isArray(src.badges) ? src.badges : [])],
+      badgesEn: Array.isArray(src.badgesEn) ? [...src.badgesEn] : undefined,
+      tagsEn: Array.isArray(src.tagsEn) ? [...src.tagsEn] : undefined,
       sourceCardId: id, manualVars: src.manualVars, skipCategoryTag: true,
     });
     return copy;
@@ -477,7 +517,8 @@ export class Store {
 
   moveCard(id, categoryId) {
     const c = this.state.cards.find((x) => x.id === id && !x.deletedAt);
-    if (!c) return null;
+    const target = this.state.categories.find((x) => x.id === categoryId);
+    if (!c || !target || target.kind === "bookmark-folder" || target.builtin === "all") return null;
     c.categoryId = categoryId;
     c.order = nextOrder(this.state.cards, categoryId);
     c.updatedAt = Date.now();
@@ -510,16 +551,37 @@ export class Store {
     for (const id of ids) this.removeCard(id);
   }
 
-  // 分类（3.2③）
-  addCategory(name: string, nameEn?: string) {
-    // 重名判定按 trim 后比较（规格 3.2③「不重名」），避免「学习理解」与「学习理解 」视觉重复
+  // 分类（3.2③ + v3.2 多级/链接）
+  // opts: { parentId?, url? }；重名判定限同父级同类（不同父级可同名）
+  addCategory(name: string, nameEn?: string, opts: { parentId?: string; url?: string } = {}) {
     const trimmed = String(name ?? "").trim();
     if (!trimmed) throw new Error("EMPTY_NAME");
-    if (this.state.categories.some((c) => (c.name || "").trim() === trimmed)) throw new Error("DUP_NAME");
-    // 用户新增分类插在「新导入」之前
-    const importCat = this.state.categories.find((c) => c.builtin === "import");
-    const order = importCat ? importCat.order - 1 : 100;
-    const cat = { id: genId("cat"), name: trimmed, nameEn, order }; // 存储也用 trim 后的名字
+    const parentId = opts.parentId || undefined;
+    if (parentId) {
+      const parent = this.state.categories.find((c) => c.id === parentId);
+      if (!parent) throw new Error("PARENT_NOT_FOUND");
+      if (parent.kind === "bookmark-folder" || (parent.builtin && parent.builtin !== "primary")) {
+        throw new Error("INVALID_PARENT");
+      }
+      const err = validateParentPlacement(this.state.categories, null, parentId, 1);
+      if (err) throw new Error(err);
+    }
+    let url: string | undefined;
+    if (opts.url !== undefined && String(opts.url).trim() !== "") {
+      url = normalizeCategoryUrl(opts.url) || undefined;
+      if (!url) throw new Error("INVALID_URL");
+    }
+    if (this.state.categories.some((c) =>
+      !c.kind && (c.parentId || undefined) === parentId && (c.name || "").trim() === trimmed)) {
+      throw new Error("DUP_NAME");
+    }
+    // order 按同级递增；顶级新分类自然落在预置之后、「新导入」(999900) 之前
+    const siblings = this.state.categories.filter((c) =>
+      (c.parentId || undefined) === parentId && c.builtin !== "import" && c.builtin !== "all");
+    const order = Math.max(0, ...siblings.map((c) => c.order ?? 0)) + 100;
+    const cat: Category = { id: genId("cat"), name: trimmed, nameEn, order };
+    if (parentId) cat.parentId = parentId;
+    if (url) cat.url = url;
     this.state.categories.push(cat);
     this.state.categories.sort((a, b) => a.order - b.order);
     this.save();
@@ -537,22 +599,82 @@ export class Store {
     return cat;
   }
 
-  removeCategory(id) { // 卡片软删进最近删除
+  /**
+   * 编辑分类（v3.2）：name / url（null 或空串清除链接）/ parentId（null 移到顶级）。
+   * 校验：链接仅 http/https；移动不得成环、子树整体深度不得超 5 级；
+   * 内置快捷/全部/新导入不可挂链接、不可移动；预置分类可挂链接不可移动。
+   */
+  updateCategory(id, patch: { name?: string; url?: string | null; parentId?: string | null }) {
+    const cat = this.state.categories.find((c) => c.id === id);
+    if (!cat) throw new Error("NOT_FOUND");
+    if (patch.name !== undefined) {
+      const trimmed = String(patch.name).trim();
+      if (!trimmed) throw new Error("EMPTY_NAME");
+      if (this.state.categories.some((c) => c.id !== id && !c.kind === !cat.kind
+        && (c.parentId || undefined) === (cat.parentId || undefined)
+        && (c.name || "").trim() === trimmed)) throw new Error("DUP_NAME");
+      cat.name = trimmed;
+      delete cat.nameEn;
+    }
+    if (patch.url !== undefined) {
+      if (cat.builtin && cat.builtin !== "primary") throw new Error("INVALID_URL");
+      if (patch.url === null || String(patch.url).trim() === "") delete cat.url;
+      else {
+        const url = normalizeCategoryUrl(patch.url);
+        if (!url) throw new Error("INVALID_URL");
+        cat.url = url;
+      }
+    }
+    if (patch.parentId !== undefined) {
+      if (cat.builtin) throw new Error("INVALID_PARENT");
+      const parentId = patch.parentId || undefined;
+      if (parentId) {
+        const parent = this.state.categories.find((c) => c.id === parentId);
+        if (!parent) throw new Error("PARENT_NOT_FOUND");
+        if (Boolean(parent.kind) !== Boolean(cat.kind)
+          || (parent.builtin && parent.builtin !== "primary")) throw new Error("INVALID_PARENT");
+        const err = validateParentPlacement(
+          this.state.categories, id, parentId, subtreeHeight(this.state.categories, id));
+        if (err) throw new Error(err);
+      }
+      if (parentId) cat.parentId = parentId;
+      else delete cat.parentId;
+    }
+    this.save();
+    return cat;
+  }
+
+  removeCategory(id) {
     const cat = this.state.categories.find((c) => c.id === id);
     // 任何内置分类都不可删：预置分类必须走 removePresetCategory 以记录 dismissedPresetCats，
-    // 否则升级时分类与其下预置卡会被重新注入（复活）。
-    if (!cat || cat.builtin) {
+    // 否则升级时分类与其下预置卡会被重新注入（复活）。收藏夹文件夹走 removeBookmarkFolder。
+    if (!cat || cat.builtin || cat.kind === "bookmark-folder") {
       throw new Error("NOT_DELETABLE");
     }
+    const children = this.state.categories.filter((c) => c.parentId === id);
     const ids = this.state.cards.filter((c) => c.categoryId === id && !c.deletedAt).map((c) => c.id);
-    for (const cid of ids) this.removeCard(cid);
+    if (children.length) {
+      // 删除父级（v3.2 明确处置，不丢卡）：子级上提到被删分类的父级（无则顶级），
+      // 本级卡片移到父级分类（无父级则「新导入」），卡片不删除。
+      for (const child of children) {
+        if (cat.parentId) child.parentId = cat.parentId;
+        else delete child.parentId;
+      }
+      const home = cat.parentId || BUILTIN_IDS.import;
+      for (const card of this.state.cards) {
+        if (card.categoryId === id && !card.deletedAt) card.categoryId = home;
+      }
+    } else {
+      // 叶子分类保持旧口径：卡片软删进最近删除（可恢复）
+      for (const cid of ids) this.removeCard(cid);
+    }
     this.state.categories = this.state.categories.filter((c) => c.id !== id);
     this.save();
     return ids.length;
   }
 
   // 删除预置分类：其下所有预置卡记入 dismissedPresetIds，分类本身记入 dismissedPresetCats，
-  // 升级时均不复活（规格 3.8）。返回软删卡数。
+  // 升级时均不复活（规格 3.8）。子级上提到顶级不丢。返回软删卡数。
   removePresetCategory(id) {
     const cat = this.state.categories.find((c) => c.id === id);
     if (!cat || cat.builtin !== "primary") throw new Error("NOT_PRESET");
@@ -561,6 +683,12 @@ export class Store {
       c.deletedAt = Date.now();
       if (c.presetId) this.dismissPreset(c.presetId);
     }
+    for (const child of this.state.categories) {
+      if (child.parentId === id) {
+        if (cat.parentId) child.parentId = cat.parentId;
+        else delete child.parentId;
+      }
+    }
     // 分类级 dismiss 记录
     if (!this.state.dismissedPresetCats) this.state.dismissedPresetCats = [];
     if (!this.state.dismissedPresetCats.includes(id)) this.state.dismissedPresetCats.push(id);
@@ -568,6 +696,134 @@ export class Store {
     this.state.categories = this.state.categories.filter((c) => c.id !== id);
     this.save();
     return cards.length;
+  }
+
+  // ---------- 收藏夹链接项（v3.2） ----------
+  addLink(title: string, url: string, folderId: string | null = null) {
+    const normalized = normalizeCategoryUrl(url);
+    if (!normalized) throw new Error("INVALID_URL");
+    const links = this.state.links || (this.state.links = []);
+    const existing = links.find((l) => l.url === normalized);
+    if (existing) return existing; // 按网址去重
+    const folder = folderId
+      ? this.state.categories.find((c) => c.id === folderId && c.kind === "bookmark-folder")
+      : null;
+    const link = {
+      id: genId("lnk"),
+      title: String(title || "").trim() || normalized,
+      url: normalized,
+      folderId: folder ? folder.id : null,
+      order: Math.max(0, ...links.map((l) => l.order ?? 0)) + 100,
+      createdAt: Date.now(),
+      source: "bookmark" as const,
+    };
+    links.push(link);
+    this.save();
+    return link;
+  }
+
+  renameLink(id: string, title: string) {
+    const link = (this.state.links || []).find((l) => l.id === id);
+    if (!link) return null;
+    const trimmed = String(title || "").trim();
+    if (!trimmed) throw new Error("EMPTY_NAME");
+    link.title = trimmed;
+    this.save();
+    return link;
+  }
+
+  removeLink(id: string) {
+    const before = (this.state.links || []).length;
+    this.state.links = (this.state.links || []).filter((l) => l.id !== id);
+    if (this.state.links.length === before) return false;
+    this.save();
+    return true;
+  }
+
+  /** 整体删除收藏夹文件夹（含子文件夹与其中链接，只删导入副本） */
+  removeBookmarkFolder(id: string) {
+    const cat = this.state.categories.find((c) => c.id === id && c.kind === "bookmark-folder");
+    if (!cat) throw new Error("NOT_FOUND");
+    const doomed = new Set([id, ...descendantIds(this.state.categories, id)]);
+    const linksBefore = (this.state.links || []).length;
+    this.state.links = (this.state.links || []).filter((l) => !l.folderId || !doomed.has(l.folderId));
+    this.state.categories = this.state.categories.filter((c) => !doomed.has(c.id));
+    this.save();
+    return { folders: doomed.size, links: linksBefore - this.state.links.length };
+  }
+
+  /**
+   * 导入解析好的收藏夹：文件夹按路径复用/新建（kind=bookmark-folder，≤5 级已在解析时平铺），
+   * 链接按网址去重。返回实际新建计数。
+   */
+  importBookmarks(parsed: ParsedBookmarks) {
+    const links = this.state.links || (this.state.links = []);
+    const existingUrls = new Set(links.map((l) => l.url));
+    // 已有文件夹路径 → id
+    const folderByPath = new Map<string, string>();
+    const pathOf = (cat: Category): string => {
+      const names = [cat.name];
+      let cur = cat;
+      const seen = new Set([cat.id]);
+      while (cur.parentId && !seen.has(cur.parentId)) {
+        const parent = this.state.categories.find((c) => c.id === cur.parentId);
+        if (!parent) break;
+        names.unshift(parent.name);
+        seen.add(parent.id);
+        cur = parent;
+      }
+      return names.join("\u0001");
+    };
+    for (const cat of this.state.categories) {
+      if (cat.kind === "bookmark-folder") folderByPath.set(pathOf(cat), cat.id);
+    }
+    let foldersCreated = 0;
+    const ensureFolder = (path: string[]): string | null => {
+      if (!path.length) return null;
+      let parentId: string | undefined;
+      for (let i = 0; i < path.length; i++) {
+        const key = path.slice(0, i + 1).join("\u0001");
+        let id = folderByPath.get(key);
+        if (!id) {
+          const siblings = this.state.categories.filter((c) =>
+            c.kind === "bookmark-folder" && (c.parentId || undefined) === parentId);
+          const cat: Category = {
+            id: genId("cat"),
+            name: path[i],
+            kind: "bookmark-folder",
+            order: Math.max(0, ...siblings.map((c) => c.order ?? 0)) + 100,
+          };
+          if (parentId) cat.parentId = parentId;
+          this.state.categories.push(cat);
+          id = cat.id;
+          folderByPath.set(key, id);
+          foldersCreated++;
+        }
+        parentId = id;
+      }
+      return parentId || null;
+    };
+    for (const folder of parsed.folders) ensureFolder(folder);
+    let linksAdded = 0;
+    let skipped = parsed.duplicateInFile + parsed.skippedInvalid;
+    let order = Math.max(0, ...links.map((l) => l.order ?? 0));
+    for (const item of parsed.links) {
+      if (existingUrls.has(item.url)) { skipped++; continue; }
+      existingUrls.add(item.url);
+      order += 100;
+      links.push({
+        id: genId("lnk"),
+        title: item.title,
+        url: item.url,
+        folderId: ensureFolder(item.folderPath),
+        order,
+        createdAt: Date.now(),
+        source: "bookmark",
+      });
+      linksAdded++;
+    }
+    this.save();
+    return { foldersCreated, linksAdded, skipped };
   }
 
   // 使用频次口径（2.7）：单击填入才 +1，5 秒内去重。
@@ -609,43 +865,120 @@ export class Store {
       });
   }
 
-  // ---------- 导入（规格 2.8 / 3.7） ----------
+  // ---------- 导入（规格 2.8 / 3.7 + v3.2 层级/链接/收藏夹） ----------
   // mode: "merge" 按 id/presetId 去重追加；"replace" 覆盖导入（需调用方二次确认）
-  // 返回 { added, skipped: [{title, reason}] }
-  importCards(incoming, categories, mode) {
+  // incomingLinks：收藏夹链接项（可选），按网址去重，folderId 经分类 id 映射还原
+  // 返回 { added, skipped: [{title, reason}], linksAdded, linksSkipped }
+  importCards(incoming, categories, mode, incomingLinks: any[] = []) {
     const added: any[] = [];
     const skipped: any[] = [];
     if (mode === "replace") {
-      // 覆盖导入：清空用户卡片，保留内置 Tab 与预置卡。
+      // 覆盖导入：清空用户卡片与链接，保留内置 Tab 与预置卡。
       // 预置卡是插件的基线数据，清掉它们会让库在下次重启前变成空壳。
       this.state.cards = this.state.cards.filter((c) => c.presetId && !c.deletedAt);
       this.state.categories = this.state.categories.filter((c) => c.builtin);
+      for (const cat of this.state.categories) delete cat.parentId;
+      this.state.links = [];
     }
-    // 建立分类名 → id 映射，导入的分类按名字并入已有分类
-    const catByName = new Map(this.state.categories.map((c) => [c.name, c.id]));
-    for (const cat of categories || []) {
-      if (!cat || !cat.name) continue;
-      if (catByName.has(cat.name)) continue;
-      const c = this.addCategory(cat.name, cat.nameEn);
-      catByName.set(cat.name, c.id);
+    // 分类映射（v3.2）：优先按 id 对齐，其次按「父级映射 + 名称 + kind」并入，
+    // 新建保留来源 id（不冲突时）与 parentId/url/kind；超 5 级/环由 repairCategoryTree 平铺修复。
+    const incomingCats = (categories || []).filter((c) => c && c.name);
+    const idMap = new Map<string, string>();
+    for (const cat of incomingCats) {
+      if (cat.id && this.state.categories.some((c) => c.id === cat.id)) idMap.set(String(cat.id), String(cat.id));
+    }
+    // 按来源深度排序，保证父级先建（来源本身有环时深度计算安全截断）
+    const depthOf = (cat: any): number => {
+      let d = 1;
+      let cur = cat;
+      const seen = new Set<string>();
+      while (cur?.parentId && !seen.has(String(cur.parentId))) {
+        seen.add(String(cur.parentId));
+        cur = incomingCats.find((c) => String(c.id) === String(cur.parentId));
+        if (!cur) break;
+        d++;
+      }
+      return d;
+    };
+    const ordered = [...incomingCats].sort((a, b) => depthOf(a) - depthOf(b));
+    for (const cat of ordered) {
+      if (cat.id && idMap.has(String(cat.id))) {
+        // 已有分类：补齐缺失的链接/层级信息（不覆盖已有值）
+        const existing = this.state.categories.find((c) => c.id === idMap.get(String(cat.id)));
+        if (existing && !existing.url && cat.url) {
+          const url = normalizeCategoryUrl(cat.url);
+          if (url) existing.url = url;
+        }
+        continue;
+      }
+      const parentId = cat.parentId ? idMap.get(String(cat.parentId)) : undefined;
+      const kind = cat.kind === "bookmark-folder" ? "bookmark-folder" as const : undefined;
+      const same = this.state.categories.find((c) =>
+        Boolean(c.kind) === Boolean(kind)
+        && (c.parentId || undefined) === (parentId || undefined)
+        && (c.name || "").trim() === String(cat.name).trim());
+      if (same) {
+        if (cat.id) idMap.set(String(cat.id), same.id);
+        if (!same.url && cat.url) {
+          const url = normalizeCategoryUrl(cat.url);
+          if (url) same.url = url;
+        }
+        continue;
+      }
+      const keepId = cat.id && !this.state.categories.some((c) => c.id === String(cat.id))
+        ? String(cat.id) : genId("cat");
+      const siblings = this.state.categories.filter((c) =>
+        (c.parentId || undefined) === (parentId || undefined) && c.builtin !== "import" && c.builtin !== "all");
+      const created: Category = {
+        id: keepId,
+        name: String(cat.name).trim(),
+        nameEn: cat.nameEn ? String(cat.nameEn) : undefined,
+        order: Number.isFinite(cat.order) ? cat.order : Math.max(0, ...siblings.map((c) => c.order ?? 0)) + 100,
+      };
+      if (parentId) created.parentId = parentId;
+      if (kind) created.kind = kind;
+      const url = cat.url ? normalizeCategoryUrl(cat.url) : null;
+      if (url) created.url = url;
+      this.state.categories.push(created);
+      if (cat.id) idMap.set(String(cat.id), keepId);
+    }
+    repairCategoryTree(this.state.categories);
+    // 名称/路径兜底映射（Markdown 导入只有分类名或「父 / 子」路径）
+    const catByName = new Map<string, string>();
+    for (const cat of this.state.categories) {
+      if (!catByName.has(cat.name)) catByName.set(cat.name, cat.id);
+      const names = [cat.name];
+      let cur = cat;
+      const seen = new Set([cat.id]);
+      while (cur.parentId && !seen.has(cur.parentId)) {
+        const parent = this.state.categories.find((c) => c.id === cur.parentId);
+        if (!parent) break;
+        names.unshift(parent.name);
+        seen.add(parent.id);
+        cur = parent;
+      }
+      catByName.set(names.join(" / "), cat.id);
     }
     for (const inc of incoming || []) {
       if (!inc || !inc.title) { skipped.push({ title: "(无标题)", reason: "缺少标题" }); continue; }
       const dup = this.state.cards.find((c) =>
         !c.deletedAt && ((inc.id && c.id === inc.id) || (inc.presetId && c.presetId === inc.presetId)));
       if (dup) { skipped.push({ title: inc.title, reason: "已存在" }); continue; }
-      const categoryId = inc.categoryId && this.state.categories.some((c) => c.id === inc.categoryId)
-        ? inc.categoryId
-        : (catByName.get(inc.categoryName) || BUILTIN_IDS.import);
+      const mapped = inc.categoryId ? idMap.get(String(inc.categoryId)) : undefined;
+      const direct = inc.categoryId && this.state.categories.some((c) => c.id === inc.categoryId && c.kind !== "bookmark-folder")
+        ? inc.categoryId : undefined;
+      const categoryId = mapped && this.state.categories.some((c) => c.id === mapped && c.kind !== "bookmark-folder")
+        ? mapped
+        : (direct || catByName.get(inc.categoryName) || BUILTIN_IDS.import);
       // 保留来源 id：merge 的「按 id 去重」才有意义，同一份备份连导两次不会翻倍。
       // 只有与现有卡片 id 冲突时才另分配。
       const keepId = inc.id && !this.state.cards.some((c) => c.id === inc.id) ? inc.id : genId("pp");
       const card = {
-        id: keepId, title: inc.title, titleEn: inc.titleEn,
-        prompt: inc.prompt || "", promptEn: inc.promptEn,
-        categoryId, tags: dedupe(inc.tags || []), badges: inc.badges || [],
-        badgesEn: Array.isArray(inc.badgesEn) ? inc.badgesEn : undefined,
-        tagsEn: Array.isArray(inc.tagsEn) ? inc.tagsEn : undefined,
+        id: keepId, title: asText(inc.title), titleEn: asOptionalText(inc.titleEn),
+        prompt: asText(inc.prompt ?? inc.content), promptEn: asOptionalText(inc.promptEn),
+        categoryId, tags: dedupe(inc.tags || []), badges: asTextArray(inc.badges),
+        badgesEn: inc.badgesEn == null ? undefined : asTextArray(inc.badgesEn),
+        tagsEn: inc.tagsEn == null ? undefined : asTextArray(inc.tagsEn),
         order: nextOrder(this.state.cards, categoryId),
         createdAt: inc.createdAt || Date.now(), updatedAt: Date.now(), usageCount: 0,
         presetId: inc.presetId, sourceCardId: inc.sourceCardId,
@@ -654,8 +987,34 @@ export class Store {
       this.state.cards.push(card);
       added.push(card);
     }
+    // 收藏夹链接项：按网址去重，文件夹经 id 映射还原（映射不到回根层，不丢链接）
+    const links = this.state.links || (this.state.links = []);
+    const existingUrls = new Set(links.map((l) => l.url));
+    let linksAdded = 0;
+    let linksSkipped = 0;
+    let linkOrder = Math.max(0, ...links.map((l) => l.order ?? 0));
+    for (const inc of incomingLinks || []) {
+      const url = inc ? normalizeCategoryUrl(inc.url) : null;
+      if (!url || existingUrls.has(url)) { linksSkipped++; continue; }
+      existingUrls.add(url);
+      const mappedFolder = inc.folderId ? idMap.get(String(inc.folderId)) : undefined;
+      const folderId = mappedFolder
+        && this.state.categories.some((c) => c.id === mappedFolder && c.kind === "bookmark-folder")
+        ? mappedFolder : null;
+      linkOrder += 100;
+      links.push({
+        id: inc.id && !links.some((l) => l.id === inc.id) ? String(inc.id) : genId("lnk"),
+        title: asText(inc.title) || url,
+        url,
+        folderId,
+        order: Number.isFinite(inc.order) ? inc.order : linkOrder,
+        createdAt: Number.isFinite(inc.createdAt) ? inc.createdAt : Date.now(),
+        ...(inc.source === "bookmark" ? { source: "bookmark" as const } : {}),
+      });
+      linksAdded++;
+    }
     this.save();
-    return { added, skipped };
+    return { added, skipped, linksAdded, linksSkipped };
   }
 
   // ---------- 容量监控（规格 2.5） ----------
@@ -670,6 +1029,32 @@ export class Store {
   }
 }
 
-function dedupe(arr: any[]): string[] {
-  return [...new Set(arr.map((s) => String(s).trim()).filter(Boolean))];
+function dedupe(arr: any): string[] {
+  const list = Array.isArray(arr) ? arr : arr == null ? [] : [arr];
+  return [...new Set(list.map((s) => asText(s).trim()).filter(Boolean))];
+}
+
+/**
+ * 文本字段归一化：导入/外部数据可能把正文写成数字/对象/缺失，
+ * 若原样入库，导出时 c.prompt.split 会抛 TypeError 并拖垮整份备份。
+ * 入库即统一为字符串（对象优先取 text/content/prompt 字段）。
+ */
+export function asText(value: any): string {
+  if (typeof value === "string") return value;
+  if (value == null) return "";
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "object") {
+    const inner = value.text ?? value.content ?? value.prompt;
+    if (typeof inner === "string") return inner;
+    try { return JSON.stringify(value) ?? ""; } catch { return ""; }
+  }
+  return "";
+}
+
+function asTextArray(value: any): string[] {
+  return dedupe(value);
+}
+
+function asOptionalText(value: any): string | undefined {
+  return value == null ? undefined : asText(value);
 }

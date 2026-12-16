@@ -324,7 +324,7 @@ test("属性：clampPopover 任意锚点/尺寸/边界都不越界", () => {
     const w = int(1600) + 10, h = int(1200) + 10;
     const pos = clampPopover(anchor as any, { w, h }, { w: vw, h: vh }, { gap: 6, margin, bounds });
     for (const [name, val] of Object.entries(pos)) {
-      if (name === "maxHeight") continue;
+      if (name === "maxHeight" || name === "flipped") continue;
       assert.ok(Number.isFinite(val as number), `#${k} ${name} 非有限数`);
     }
     assert.ok(pos.left >= bounds.left + margin - 0.001, `#${k} 左边距`);
@@ -332,6 +332,7 @@ test("属性：clampPopover 任意锚点/尺寸/边界都不越界", () => {
     if (w <= bw - 2 * margin) assert.ok(pos.left + w <= bounds.right - margin + 0.001, `#${k} 右边不越界`);
     if (h <= bh - 2 * margin) assert.ok(pos.top + h <= bounds.bottom - margin + 0.001, `#${k} 下边不越界`);
     assert.equal(pos.maxHeight !== undefined, h > bh - 2 * margin, `#${k} 超高才给 maxHeight`);
+    assert.equal(typeof pos.flipped, "boolean", `#${k} flipped 为布尔`);
   }
 });
 

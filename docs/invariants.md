@@ -1,7 +1,7 @@
 # 不变量清单与历史缺陷映射
 
 本文件记录 PromptBox 的**可检查不变量**、它们对应的历史缺陷，以及用什么方式检查。
-配套代码：`src/tests/properties.test.ts` 与 `src/tests/v28-core.test.ts`、`src/tests/v29-core.test.ts`、`src/tests/v29-client.test.ts`、`src/tests/v30-core.test.ts`、`src/tests/v31-core.test.ts`（属性测试）、`src/tests/regressions.test.ts`（回归锚点）、
+配套代码：`src/tests/properties.test.ts` 与 `src/tests/v28-core.test.ts`、`src/tests/v29-core.test.ts`、`src/tests/v29-client.test.ts`、`src/tests/v30-core.test.ts`、`src/tests/v31-core.test.ts`、`src/tests/v32-core.test.ts`（属性/回归测试）、`src/tests/regressions.test.ts`（回归锚点）、
 `scripts/verify-plugin.mjs`（构建/结构自检）。
 
 ## 方法与边界
@@ -73,8 +73,15 @@
 | INV-51 | 语言跟随：全局文案、预置标题/正文/徽标、分类名、邮件文案、日期格式随语言；自定义内容不翻译；选择持久化；English 无中文残留（自定义与语言自称「中文」除外）；中英键对齐 | `logic.ts` `cardTitle`/`localizedCardPrompt`/`cardBadges`/`categoryName`/`formatTime`、`i18n/*.json` | 单测 |
 | INV-52 | 变量四件：`{{变量=默认}}` 预填、`{{变量=[选项1\|选项2]}}` 下拉单选、`{{$date}}/{{$time}}` 系统宏自动填不弹窗、填写时实时预览全文；旧 `{{变量}}` 兼容，变量记忆/手动填写开关不破；预览界面不弹填写且填入原文占位（宏亦不替换，与所见一致） | `logic.ts` `parseVariables`/`fillVariables`/`applySystemMacros` / `app.ts` 变量弹窗 | 单测 + 属性 + 浏览器 |
 | INV-53 | 邮件超时有界：host verify/sendMail 总超时回 JSON `MAIL_TIMEOUT` 分类不挂死/断连；客户端 AbortController 超时文案明确且长于 host 超时 | `mail.ts` 超时常量 / `host/mail-route.ts` `withMailTimeout` / `app.ts` `mailFetch` | 单测 + 真机 |
+| INV-54 | 邮件发送分阶段：export 生成备份→encode→serialize→fetch；verifyOnly 不生成快照；fetch 前失败分类 `export-failed` 并提示「备份内容生成失败」，`unreachable` 只留给 fetch 本身抛错；诊断含 stage 与脱敏错误（无邮箱/授权码/正文）；异常卡片数据（正文缺失/非字符串、空卡、循环引用、BigInt）导出 md/json 永不抛错、单张坏卡不拖垮整份导出，入库即归一化文本字段 | `mail.ts` `prepareMailAttachments`/`serializeMailPayload`/`sanitizeMailDiagnosticError` / `transfer.ts` 导出归一化 / `store.ts` `asText` | 单测 + 属性 + 真机 |
+| INV-55 | 下拉/菜单/说明浮层挂 body 顶层容器，z-index 层级表遮罩(2147483000) < 下拉(2147483600) < Toast(2147483700)；定位以视口为界、空间不足向上翻转（`flipped`），不被面板 overflow 裁剪/遮罩盖住 | `ui.ts` `mountTopLayer`/`Z_INDEX`、`logic.ts` `clampPopover` | 单测 + 浏览器 |
+| INV-56 | 分类链接仅 http/https：新建/编辑/导入非法链接拦截或清除；挂链接分类点击新窗口跳转且不改筛选，无链接保持筛选；「图像提示词」外链固定预置分类之后、noopener noreferrer | `categories.ts` `normalizeCategoryUrl`、`store.ts`、`views.ts` | 单测 + 浏览器 |
+| INV-57 | 多级分类 ≤5 级：新建/移动/导入都拦第 6 级与成环；导入/旧数据环断开、悬空回顶级、超深上提平铺不丢节点；父级筛选/计数含全部子级；删除父级子级上提、本级卡移上级不丢，叶子删除卡片软删；旧单级零变化 | `categories.ts`、`store.ts`、`logic.ts` `categoryCards` | 属性（200 组随机树）+ 单测 + 浏览器 |
+| INV-58 | 收藏夹解析：Netscape 格式文件夹层级与书签正确，实体解码，只留 http/https，文件内与库内按网址去重，超 5 级合并平铺不丢链接；导入前预览计数与实际入库一致；文件夹整体删除只删导入副本、根层链接保留 | `bookmarks.ts`、`store.ts` `importBookmarks` | 单测 + 浏览器 |
+| INV-59 | 导入导出回环保留 `parentId`/`url`/`kind`/`links`（JSON 与 Markdown 元数据+路径标题）；skill 导入导出同口径不丢，旧数组格式可读 | `transfer.ts`、promptbox-skill 脚本 | 单测 + skill 实测 |
+| INV-60 | 搜索综合分权重固化：标题(100+相等40/前缀20) > 标签60 > 徽标50 > 正文20，频率 log1p*8 封顶40，固定+30，最近 30*exp(-天数/30)；空查询=固定+高频+最近；多关键词 AND/多标签筛选集合不变；链接搜索标题>域名 | `logic.ts` `cardSearchScore`/`rankCards`/`searchLinks` | 单测 |
 
-## 二、历史缺陷 → 不变量映射（54 条）
+## 二、历史缺陷 → 不变量映射（56 条）
 
 | # | 缺陷（来源） | 映射不变量 | 检查方式 |
 | --- | --- | --- | --- |
@@ -133,11 +140,13 @@
 | 52 | 备份查看冗杂、右上角按钮多（3.1.0） | INV-50 | 浏览器 |
 | 53 | 切 English 后预置卡/分类/日期仍中文（3.1.0） | INV-51 | 单测 + 浏览器 |
 | 54 | 变量无默认值/单选/系统宏/填写预览（3.1.0） | INV-52 | 单测 + 属性 + 浏览器 |
+| 56 | 「全部标签」下拉点击无选项（标签菜单 z-index 30 被面板遮罩盖住） | INV-55 | 单测 + 浏览器 |
+| 55 | 探活 ok 但发送/验证全报通道不可达，诊断无 POST 记录（3.1.0 真机：异常卡片让导出在 fetch 前抛 TypeError 并被误分类） | INV-54 | 单测 + 属性 + 真机 |
 
 **覆盖率**：
 
-- 有明确不变量/检查项的缺陷：**53/54（98%）**。
-- 其中自动化断言覆盖：**41/54（76%）**；数据与逻辑类缺陷自动化覆盖 100%。
+- 有明确不变量/检查项的缺陷：**55/56（98%）**。
+- 其中自动化断言覆盖：**43/56（77%）**；数据与逻辑类缺陷自动化覆盖 100%。
 - 其余为 DOM 交互/视觉缺陷：Node 环境无 DOM，无法做属性测试，改为浏览器实测（3.0 新增项待真机确认）。
 - 未用形式化证明，因此统计只声称「检查覆盖」，不声称「性质已证明」。
 
@@ -192,3 +201,10 @@
 27. （3.1）自动邮件备份失败后当天反复开面板不再提示、不再重试；次日再试；手动发送成功后失败状态清除。
 28. （3.1）填入带 Markdown 的卡片到富文本输入框：成功只报成功、不复制；真失败才提示已复制。追加/替换/选区替换语义不变。
 29. （3.1）变量：默认值预填、单选下拉、{{$date}}/{{$time}} 不弹窗自动填、填写时实时预览全文；预览界面追加/替换仍填原文占位（宏不替换）。
+30. （3.1 修复）含异常卡片的库：验证连接可正常走 SMTP 校验（不生成备份）；手动发送不再误报通道不可达，成功收到 md+json 附件或红字「备份内容生成失败」；复制诊断含 sendAttempts.stage。
+31. （v3.2）全部标签下拉选项可见可选；分类/语言/自动备份频率/变量单选下拉在面板边缘不被遮挡/裁剪，空间不足向上展开。
+32. （v3.2）设置图标为齿轮；卡片预览为灰眼睛图标、悬停加深、点击开预览。
+33. （v3.2）分类栏「图像提示词」在预置分类之后，点击新窗口打开且面板筛选不变；挂链接分类点击跳转、普通分类仍筛选。
+34. （v3.2）建 5 级分类成功、第 6 级拦截；展开/收起、父级筛选含子级、删除父级子级与卡片处置正确；旧库升级分类零丢失。
+35. （v3.2）导入浏览器收藏夹 HTML：预览计数正确，底部收藏夹区层级/计数/展开正确，点书签新窗口面板不关，搜索链接带 🔗，右键复制/改名/删除、文件夹整体删除、根收起与设置隐藏可用。
+36. （v3.2）搜索结果顺序符合综合分（标题命中在前、高频/最近靠前），空查询推荐合理。

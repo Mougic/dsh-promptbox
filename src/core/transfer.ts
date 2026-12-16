@@ -1,5 +1,6 @@
 // transfer.ts — 导入/导出（规格 3.7、3.10 安全）
 import type { Card, Category, State } from "./types.ts";
+import { normalizeCategoryUrl } from "./categories.ts";
 
 // escapeHtml（3.10 强制）
 export function escapeHtml(s) {
@@ -25,8 +26,151 @@ export function sanitizeJson(obj) {
   return obj;
 }
 // 元数据编码：转义会破坏注释结构的字符（--> 与 */）
+// 序列化必须容错：异常卡片字段（循环引用/BigInt/函数）不得让整份导出抛 TypeError
+export function safeJsonStringify(value, space?: number): string {
+  const seen = new WeakSet();
+  const text = JSON.stringify(value, (_key, val) => {
+    if (typeof val === "bigint") return String(val);
+    if (typeof val === "function" || typeof val === "symbol") return undefined;
+    if (val && typeof val === "object") {
+      if (seen.has(val)) return undefined; // 循环引用：丢弃该分支，不拖垮整份导出
+      seen.add(val);
+    }
+    return val;
+  }, space);
+  return text ?? "null";
+}
+
 export function encodeMeta(obj) {
-  return JSON.stringify(obj).replace(/-->/g, "_ARROW_").replace(/\*\//g, "_STAR_SLASH_");
+  return safeJsonStringify(obj).replace(/-->/g, "_ARROW_").replace(/\*\//g, "_STAR_SLASH_");
+}
+
+// ---------- 异常数据归一化（导出永不因单张坏卡抛错） ----------
+// 历史/导入数据可能出现正文缺失、字段类型异常、空卡、循环引用等；
+// 导出层统一归一化为安全类型，单张坏卡降级为可读文本，其余卡片不受影响。
+export function safeText(value: any): string {
+  if (typeof value === "string") return value;
+  if (value == null) return "";
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
+  if (typeof value === "object") {
+    // 形如 { text: "..." } / { content: "..." } 的正文对象优先取文本字段
+    const inner = value.text ?? value.content ?? value.prompt;
+    if (typeof inner === "string") return inner;
+    try { return safeJsonStringify(value); } catch { return ""; }
+  }
+  return "";
+}
+
+export function safeTextArray(value: any): string[] {
+  if (Array.isArray(value)) return value.map(safeText).filter(Boolean);
+  const single = safeText(value).trim();
+  return single ? [single] : [];
+}
+
+function safeNumber(value: any): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function isRecord(value: any): boolean {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** 深拷贝为 JSON 安全值：去循环引用、BigInt 转字符串、危险键剔除，永不抛错 */
+export function safeJsonValue(value: any, seen = new WeakSet()): any {
+  if (value == null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "bigint") return String(value);
+  if (typeof value !== "object") return undefined; // function/symbol/undefined
+  if (value instanceof Date) return value.toISOString();
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.map((item) => safeJsonValue(item, seen) ?? null);
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (["__proto__", "constructor", "prototype"].includes(k)) continue;
+      const clean = safeJsonValue(v, seen);
+      if (clean !== undefined) out[k] = clean;
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/** 导出用分类归一化：非对象/无 id 的分类丢弃，字段统一安全类型 */
+function normalizeExportCategory(raw: any): any | null {
+  if (!isRecord(raw) || raw.id == null || String(raw.id) === "") return null;
+  const cat = safeJsonValue(raw) || {};
+  cat.id = String(raw.id);
+  cat.name = safeText(raw.name);
+  if (raw.nameEn != null) cat.nameEn = safeText(raw.nameEn); else delete cat.nameEn;
+  cat.order = safeNumber(raw.order);
+  // v3.2：层级/链接/收藏夹文件夹标记；非法链接不进导出文件
+  if (raw.parentId != null && String(raw.parentId)) cat.parentId = String(raw.parentId);
+  else delete cat.parentId;
+  const url = raw.url != null ? normalizeCategoryUrl(raw.url) : null;
+  if (url) cat.url = url; else delete cat.url;
+  if (raw.kind === "bookmark-folder") cat.kind = "bookmark-folder";
+  else delete cat.kind;
+  return cat;
+}
+
+/** 导出用卡片归一化：保留未知字段（JSON 安全化），已知字段统一安全类型 */
+function normalizeExportCard(raw: any): any | null {
+  if (!isRecord(raw)) return null;
+  const card = safeJsonValue(raw) || {};
+  card.id = raw.id == null ? "" : String(raw.id);
+  card.title = safeText(raw.title);
+  card.prompt = safeText(raw.prompt ?? raw.content);
+  card.categoryId = raw.categoryId == null ? "" : String(raw.categoryId);
+  card.tags = safeTextArray(raw.tags);
+  card.badges = safeTextArray(raw.badges);
+  if (raw.titleEn != null) card.titleEn = safeText(raw.titleEn); else delete card.titleEn;
+  if (raw.promptEn != null) card.promptEn = safeText(raw.promptEn); else delete card.promptEn;
+  if (raw.badgesEn != null) card.badgesEn = safeTextArray(raw.badgesEn); else delete card.badgesEn;
+  if (raw.tagsEn != null) card.tagsEn = safeTextArray(raw.tagsEn); else delete card.tagsEn;
+  if (raw.presetId != null) card.presetId = String(raw.presetId); else delete card.presetId;
+  card.order = safeNumber(raw.order);
+  card.createdAt = safeNumber(raw.createdAt);
+  card.updatedAt = safeNumber(raw.updatedAt);
+  if (typeof raw.manualVars === "boolean") card.manualVars = raw.manualVars;
+  else delete card.manualVars;
+  return card;
+}
+
+function exportCategories(state: any): any[] {
+  const list = Array.isArray(state?.categories) ? state.categories : [];
+  return list.map(normalizeExportCategory).filter(Boolean);
+}
+
+function exportCards(state: any): any[] {
+  const list = Array.isArray(state?.cards) ? state.cards : [];
+  return list.map(normalizeExportCard).filter(Boolean);
+}
+
+/** 导出用链接项归一化：非法网址丢弃、按网址去重 */
+function exportLinks(state: any): any[] {
+  const list = Array.isArray(state?.links) ? state.links : [];
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const raw of list) {
+    if (!isRecord(raw)) continue;
+    const url = normalizeCategoryUrl(raw.url);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      id: raw.id == null ? "" : String(raw.id),
+      title: safeText(raw.title) || url,
+      url,
+      folderId: raw.folderId == null ? null : String(raw.folderId),
+      order: safeNumber(raw.order),
+      createdAt: safeNumber(raw.createdAt),
+      ...(raw.source === "bookmark" ? { source: "bookmark" } : {}),
+    });
+  }
+  return out;
 }
 
 // 元数据解码：还原转义并解析 JSON；解析失败返回 null（触发宽松兜底）
@@ -54,30 +198,67 @@ export function sanitizeTagColors(raw) {
 
 // ---------- Markdown 导出（3.7） ----------
 export function exportMarkdown(state, now = Date.now()) {
-  const tagColors = sanitizeTagColors(state.ui && state.ui.tagColors);
+  const safeState = isRecord(state) ? state : {};
+  const tagColors = sanitizeTagColors(safeState.ui && safeState.ui.tagColors);
   const meta: any = { version: 1, exportedAt: new Date(now).toISOString(), locale: "zh" };
   if (Object.keys(tagColors).length) meta.tagColors = tagColors;
+  // v3.2：分类层级/链接与收藏夹链接项进文件头元数据，Markdown 回环不丢
+  const allCategories = exportCategories(safeState);
+  const allLinks = exportLinks(safeState);
+  if (allCategories.some((c) => c.parentId || c.url || c.kind)) meta.categories = allCategories;
+  if (allLinks.length) meta.links = allLinks;
   const metaComment = "{/* promptbox:meta " + encodeMeta(meta) + " */}";
   const lines = ["# PromptBox Export", metaComment, ""];
+  const allCards = exportCards(safeState);
   // 只跳过虚拟 Tab「全部」；快捷区必须导出，否则收藏卡在导出→导入回环里丢失
-  for (const cat of state.categories.filter((c) => c.builtin !== "all").sort((a, b) => a.order - b.order)) {
-    const cards = state.cards.filter((c) => c.categoryId === cat.id && !c.deletedAt).sort((a, b) => a.order - b.order);
-    if (!cards.length) continue;
-    lines.push("## 分类：" + cat.name);
-    for (const c of cards) {
-      const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, badgesEn: c.badgesEn, tagsEn: c.tagsEn, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
-      if (typeof c.manualVars === "boolean") md.manualVars = c.manualVars;
-      // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
-      // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
-      // 让正文仍保持可读。常规正文不重复写，避免备份体积翻倍。
-      const ambiguous = c.prompt.split("\n").some((line) => !line.trim() || /^\*\*|^#/.test(line));
-      if (ambiguous) md.prompt = c.prompt;
-      lines.push("### " + c.title);
-      lines.push("{/* promptbox:card " + encodeMeta(md) + " */}");
-      lines.push("**输入**：【" + c.prompt + "】");
-      if (ambiguous) lines.push("<!-- promptbox:end -->");
-      lines.push("");
+  const catPath = (cat: any): string => {
+    const names = [cat.name];
+    let cur = cat;
+    const seen = new Set([cat.id]);
+    while (cur.parentId && !seen.has(cur.parentId)) {
+      const parent = allCategories.find((c) => c.id === cur.parentId);
+      if (!parent) break;
+      names.unshift(parent.name);
+      seen.add(parent.id);
+      cur = parent;
     }
+    return names.join(" / ");
+  };
+  for (const cat of allCategories.filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder").sort((a, b) => a.order - b.order)) {
+    const cards = allCards.filter((c) => c.categoryId === cat.id && !c.deletedAt).sort((a, b) => a.order - b.order);
+    if (!cards.length && !cat.url) continue;
+    lines.push("## 分类：" + catPath(cat));
+    if (cat.url) lines.push("**链接**：" + cat.url, "");
+    for (const c of cards) {
+      try {
+        const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, badgesEn: c.badgesEn, tagsEn: c.tagsEn, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
+        if (typeof c.manualVars === "boolean") md.manualVars = c.manualVars;
+        // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
+        // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
+        // 让正文仍保持可读。常规正文不重复写，避免备份体积翻倍。
+        const ambiguous = c.prompt.split("\n").some((line) => !line.trim() || /^\*\*|^#/.test(line));
+        if (ambiguous) md.prompt = c.prompt;
+        lines.push("### " + c.title);
+        lines.push("{/* promptbox:card " + encodeMeta(md) + " */}");
+        lines.push("**输入**：【" + c.prompt + "】");
+        if (ambiguous) lines.push("<!-- promptbox:end -->");
+        lines.push("");
+      } catch {
+        // 单张坏卡降级为标题+正文纯文本，绝不拖垮整份导出
+        lines.push("### " + safeText(c.title));
+        lines.push("**输入**：【" + safeText(c.prompt) + "】");
+        lines.push("");
+      }
+    }
+  }
+  if (allLinks.length) {
+    lines.push("## 收藏夹", "");
+    for (const link of allLinks) {
+      const folder = link.folderId ? allCategories.find((c) => c.id === link.folderId) : null;
+      const where = folder ? "（" + catPath(folder) + "）" : "";
+      lines.push("- [" + link.title.replace(/[\[\]]/g, "") + "](" + link.url + ")" + where);
+    }
+    lines.push("");
   }
   return lines.join("\n");
 }
@@ -98,6 +279,11 @@ export function parseMarkdown(text) {
   const errors: any[] = [];
   const cards: any[] = [];
   let tagColors: Record<string, string> = {};
+  let categories: any[] = [];
+  let links: any[] = [];
+  let inBookmarks = false;
+  const headingPaths: string[] = [];
+  const headingUrls = new Map<string, string>();
   let cat: string | null = null;
   let cur: any = null;
   const lines = text.split("\n");
@@ -107,7 +293,11 @@ export function parseMarkdown(text) {
     if (!cur && line.includes("promptbox:meta")) {
       const m = line.match(/promptbox:meta\s+([\s\S]*?)\s*\*\//);
       const meta = m ? decodeMeta(m[1]) : null;
-      if (meta) tagColors = sanitizeTagColors(meta.tagColors);
+      if (meta) {
+        tagColors = sanitizeTagColors(meta.tagColors);
+        if (Array.isArray(meta.categories)) categories = meta.categories;
+        if (Array.isArray(meta.links)) links = meta.links;
+      }
       continue;
     }
     // 正文以元数据为准的卡片：整段正文原样跳过，直到结束标记（正文里可能含 ### / 空行 / ## 分类）
@@ -115,7 +305,26 @@ export function parseMarkdown(text) {
       if (line.includes("promptbox:end")) cur.promptFromMeta = false;
       continue;
     }
-    if (line.startsWith("## 分类：") && !(cur && cur.promptOpen)) { cat = line.slice("## 分类：".length).trim(); cur = null; continue; }
+    if (line.startsWith("## 收藏夹") && !(cur && cur.promptOpen)) { inBookmarks = true; cat = null; cur = null; continue; }
+    if (inBookmarks) {
+      const m = line.match(/^- \[(.*)\]\((https?:\/\/[^)\s]+)\)/);
+      if (m && !links.some((l) => l.url === m[2])) {
+        links.push({ title: m[1], url: m[2], folderId: null, source: "bookmark" });
+      }
+      if (line.startsWith("## 分类：")) inBookmarks = false;
+      else continue;
+    }
+    if (line.startsWith("## 分类：") && !(cur && cur.promptOpen)) {
+      cat = line.slice("## 分类：".length).trim();
+      if (cat && !headingPaths.includes(cat)) headingPaths.push(cat);
+      cur = null;
+      continue;
+    }
+    if (!cur && cat && line.startsWith("**链接**：")) {
+      const url = normalizeCategoryUrl(line.slice("**链接**：".length).trim());
+      if (url) headingUrls.set(cat, url);
+      continue;
+    }
     if (line.startsWith("### ") && !(cur && cur.promptOpen)) {
       const title = line.slice(4).trim();
       cur = { title, categoryId: null, categoryName: cat, prompt: "", tags: [], badges: [], line };
@@ -168,30 +377,48 @@ export function parseMarkdown(text) {
       }
     }
   }
-  return { cards, errors, tagColors };
+  // 无元数据分类时，从「父 / 子」标题路径合成层级分类（手写 Markdown 也能导入多级+链接）
+  if (!categories.length && headingPaths.length) {
+    const byPath = new Map<string, any>();
+    let seq = 0;
+    for (const path of headingPaths) {
+      const parts = path.split(" / ").map((x) => x.trim()).filter(Boolean);
+      let parentId: string | undefined;
+      for (let i = 0; i < parts.length; i++) {
+        const key = parts.slice(0, i + 1).join(" / ");
+        let entry = byPath.get(key);
+        if (!entry) {
+          entry = { id: "mdcat_" + (++seq), name: parts[i], order: seq * 100 };
+          if (parentId) entry.parentId = parentId;
+          byPath.set(key, entry);
+          categories.push(entry);
+        }
+        parentId = entry.id;
+      }
+      const url = headingUrls.get(path);
+      if (url && parentId) byPath.get(path).url = url;
+    }
+  }
+  return { cards, errors, tagColors, categories, links };
 }
 
 // ---------- JSON 导出/导入 ----------
-// 导出副本：manualVars 只保留 boolean，其余删掉（不改内存中的原卡）
-function cleanManualVars(c: any) {
-  if (!c || typeof c.manualVars === "boolean" || !("manualVars" in c)) return c;
-  const copy = { ...c };
-  delete copy.manualVars;
-  return copy;
-}
-
 export function exportJson(state, deletedCards, now = Date.now()) {
-  const tagColors = sanitizeTagColors(state.ui && state.ui.tagColors);
+  const safeState = isRecord(state) ? state : {};
+  const tagColors = sanitizeTagColors(safeState.ui && safeState.ui.tagColors);
+  const cards = exportCards(safeState);
   const data: any = {
     version: 1,
     exportedAt: new Date(now).toISOString(),
-    categories: state.categories,
-    // manualVars 非法值不外泄到备份文件（boolean 原样保留，缺失=自动）
-    cards: state.cards.filter((c) => !c.deletedAt).map(cleanManualVars),
-    deletedCards: state.cards.filter((c) => c.deletedAt).map(cleanManualVars),
+    categories: exportCategories(safeState),
+    // manualVars 非法值不外泄到备份文件（boolean 原样保留，缺失=自动）；
+    // 异常字段已归一化、循环引用已剔除，序列化永不因单张坏卡抛错
+    cards: cards.filter((c) => !c.deletedAt),
+    deletedCards: cards.filter((c) => c.deletedAt),
+    links: exportLinks(safeState),
   };
   if (Object.keys(tagColors).length) data.ui = { tagColors };
-  return JSON.stringify(data, null, 2);
+  return safeJsonStringify(data, 2);
 }
 
 export function parseJson(text) {
@@ -205,6 +432,21 @@ export function parseJson(text) {
     for (const c of list) {
       if (c && typeof c === "object" && "manualVars" in c && typeof c.manualVars !== "boolean") delete c.manualVars;
     }
+  }
+  // v3.2：分类/链接网址只接受 http/https，非法值净化（层级 parentId 原样保留，入库时修复）
+  if (Array.isArray(p.categories)) {
+    for (const c of p.categories) {
+      if (!c || typeof c !== "object") continue;
+      const url = c.url != null ? normalizeCategoryUrl(c.url) : null;
+      if (url) c.url = url; else delete c.url;
+      if (c.kind !== "bookmark-folder") delete c.kind;
+    }
+  }
+  if (Array.isArray(p.links)) {
+    p.links = p.links.filter((l) => l && typeof l === "object" && normalizeCategoryUrl(l.url));
+    for (const l of p.links) l.url = normalizeCategoryUrl(l.url);
+  } else {
+    p.links = [];
   }
   return { ok: true, data: p };
 }

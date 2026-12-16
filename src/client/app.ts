@@ -4,14 +4,17 @@ import { bootstrapState, bootstrapUI, PLUGIN_VERSION } from "../core/bootstrap.t
 import type { Card, UIPrefs } from "../core/types.ts";
 import { KEYS, type Store } from "../core/store.ts";
 import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown, sanitizeTagColors } from "../core/transfer.ts";
+import { parseBookmarksHtml, planBookmarkImport } from "../core/bookmarks.ts";
 import { BACKUP_KEY, clearMailAutoFailure, defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, recordMailAutoFailure, saveUI, setDraftConflictPolicy, draftConflictActive, shouldAttemptMailAuto, type MailAutoFrequency } from "../core/prefs.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally, promptTemplate } from "../core/polish.ts";
 import {
   MAIL_CLIENT_ROUTE_TIMEOUT_MS, MAIL_CLIENT_SEND_TIMEOUT_MS, MAIL_CONFIG_PATH, MAIL_HEALTH_PATH,
-  MAIL_PATH, classifyMailSendFailure, classifyRouteProbe, isEmail, maskEmail,
-  routeCandidates, type MailFailureKind, type RouteProbeCategory, type SmtpSettings,
+  MAIL_PATH, bytesToBase64, classifyMailSendFailure, classifyRouteProbe, isEmail, mailErrorStage,
+  mailFailureMessage, maskEmail, prepareMailAttachments, routeCandidates,
+  sanitizeMailDiagnosticError, serializeMailPayload, type MailFailureKind,
+  type MailSendStage, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import {
@@ -51,15 +54,17 @@ interface MailAttempt {
   errorName?: string;
 }
 
-/** 一次手动/自动发送尝试的结果（诊断用：时间、结果、status/code/错误名） */
+/** 一次手动/自动发送尝试的结果（诊断用：时间、结果、失败阶段、status/code/脱敏错误） */
 interface MailSendAttempt {
   at: string;
   test: boolean;
   ok: boolean;
   kind?: MailFailureKind;
+  stage?: MailSendStage;
   status?: number;
   code?: string;
   errorName?: string;
+  errorMessage?: string;
 }
 
 export class App {
@@ -257,6 +262,7 @@ export class App {
         onInsert: (card) => { void this.insertCard(card, { keepFocus: true }); },
         onExport: (kind) => this.exportFlow(kind),
         onImport: () => this.importFlow(),
+        onImportBookmarks: () => this.importBookmarksFlow(),
         onBackupView: () => this.openBackups(),
         onSafeUpdate: () => this.openSafeUpdate(),
         onOpenPanel: () => this.openPanel(),
@@ -277,17 +283,25 @@ export class App {
 
   /** 每月首次打开时自动保存一份本地快照（覆盖每月 1 号及当月漏开的场景） */
   private ensureMonthlySnapshot(): void {
-    const list = loadSnapshots(this.storage);
-    if (hasSnapshotForMonth(list)) return;
-    const result = saveSnapshot(this.storage, this.snapshotContent());
-    if (!result.saved && result.reason === "WRITE_FAILED") {
-      // 存储不足时静默跳过，不打扰使用
+    try {
+      const list = loadSnapshots(this.storage);
+      if (hasSnapshotForMonth(list)) return;
+      const result = saveSnapshot(this.storage, this.snapshotContent());
+      if (!result.saved && result.reason === "WRITE_FAILED") {
+        // 存储不足时静默跳过，不打扰使用
+      }
+    } catch {
+      // 快照生成失败不阻断启动（导出层已容错，此处兜底）
     }
   }
 
   private backupNow(): void {
-    const result = saveSnapshot(this.storage, this.snapshotContent());
-    this.notify(result.saved ? this.t("toast.snapshotSaved") : this.t("toast.snapshotFail"));
+    try {
+      const result = saveSnapshot(this.storage, this.snapshotContent());
+      this.notify(result.saved ? this.t("toast.snapshotSaved") : this.t("toast.snapshotFail"));
+    } catch {
+      this.notify(this.t("toast.snapshotFail"));
+    }
   }
 
   private exportSnapshot(id: string, kind: "md" | "json"): void {
@@ -300,7 +314,13 @@ export class App {
   /** 安全更新第一步：本地快照与 Markdown / JSON 文件都必须先发起备份。 */
   private createUpdateBackup(): boolean {
     const now = Date.now();
-    const content = this.snapshotContent();
+    let content: { md: string; json: string };
+    try {
+      content = this.snapshotContent();
+    } catch {
+      this.notify(this.t("toast.snapshotFail"));
+      return false;
+    }
     const result = saveSnapshot(this.storage, content, now);
     if (!result.saved) {
       this.notify(this.t("toast.snapshotFail"));
@@ -501,6 +521,7 @@ export class App {
       onExport: (kind) => this.exportFlow(kind),
       onExportCards: (cards, kind) => this.exportCards(cards, kind),
       onImport: () => this.importFlow(),
+      onImportBookmarks: () => this.importBookmarksFlow(),
       onBackupView: () => this.openBackups(),
       onSafeUpdate: () => this.openSafeUpdate(),
       onReload: () => this.rebuild(),
@@ -515,7 +536,8 @@ export class App {
     const id = this.ui.activeCategoryId;
     if (id === ALL_VIEW) return;
     const categories = this.store.state.categories;
-    const valid = Boolean(id) && id !== DELETED_VIEW && categories.some((c) => c.id === id);
+    const valid = Boolean(id) && id !== DELETED_VIEW
+      && categories.some((c) => c.id === id && c.kind !== "bookmark-folder");
     if (valid) return;
     this.ui.activeCategoryId = ALL_VIEW;
     saveUI(this.storage, this.ui);
@@ -819,7 +841,7 @@ export class App {
         locale: this.locale,
         ui: this.ui,
         saveUI: () => saveUI(this.storage, this.ui),
-        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
+        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder"),
         polish: (text) => this.polish(text),
         toast: (msg, opts) => this.notify(msg, opts),
         onSaved: (saved) => {
@@ -843,7 +865,7 @@ export class App {
         locale: this.locale,
         ui: this.ui,
         saveUI: () => saveUI(this.storage, this.ui),
-        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all"),
+        categories: () => this.store.state.categories.filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder"),
         polish: (value) => this.polish(value),
         toast: (msg, opts) => this.notify(msg, opts),
         onSaved: () => this.notify(this.t("toast.saved")),
@@ -1257,12 +1279,15 @@ export class App {
         setStatus(t("mail.sent", { to }), "success");
         this.notify(t("mail.sent", { to }));
       } catch (error: any) {
-        // fetch 抛错按真实原因分类：超时=timeout，其余=路径不可达；
-        // 绝不能用探活 category 拼文案（探活 ok 时曾拼出红字「通道正常」）
-        const kind = classifyMailSendFailure({ threw: true, errorName: error?.name });
+        // sendMailBackup 已分阶段返回结果；走到这里的是保存配置等意外抛错。
+        // 只有带 stage 的才按阶段分类，无 stage 绝不冒充通道不可达。
+        const stage = mailErrorStage(error);
+        const kind = stage
+          ? classifyMailSendFailure({ threw: true, stage, errorName: error?.name })
+          : "send-failed";
+        const diag = sanitizeMailDiagnosticError(error);
         this.noteMailSendAttempt({
-          at: new Date().toISOString(), test, ok: false, kind,
-          errorName: error?.name ? String(error.name) : "Error",
+          at: new Date().toISOString(), test, ok: false, kind, stage, ...diag,
         });
         setStatus(mailFailureMessage(t, kind), "error");
       } finally {
@@ -1329,26 +1354,30 @@ export class App {
     ]));
   }
 
-  /** 发备份邮件（或仅验证连接）：verifyOnly 时 host 只做 transport.verify，不发信 */
+  /**
+   * 发备份邮件（或仅验证连接）：verifyOnly 时 host 只做 transport.verify，不发信，
+   * 且客户端不生成备份快照（异常卡片不能挡住验证连接）。
+   * 分阶段：export 生成备份 → encode base64 → serialize 请求体 → fetch 发请求；
+   * fetch 前失败分类 export-failed，fetch 本身抛错才分类 unreachable/timeout。
+   * 所有结果都在此记入诊断（stage + 脱敏错误），不向外抛错。
+   */
   private async sendMailBackup(
     to: string,
     smtp: SmtpSettings | undefined,
     useSaved: boolean,
     verifyOnly: boolean,
-  ): Promise<{ ok: boolean; status: number; code?: string; kind?: MailFailureKind }> {
+  ): Promise<{ ok: boolean; status: number; code?: string; kind?: MailFailureKind; stage?: MailSendStage }> {
     const t = this.t;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-    const content = this.snapshotContent();
-    const attachments = verifyOnly
-      ? [{ filename: "promptbox-test.md", content: bytesToBase64(t("mail.testBody", { version: PLUGIN_VERSION_STRING })) }]
-      : [
-        { filename: `promptbox-${stamp}.md`, content: bytesToBase64(content.md) },
-        { filename: `promptbox-${stamp}.json`, content: bytesToBase64(content.json) },
-      ];
-    const res = await this.mailFetch(MAIL_PATH, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
+    let body: string;
+    try {
+      const attachments = prepareMailAttachments({
+        verifyOnly,
+        stamp,
+        testBody: t("mail.testBody", { version: PLUGIN_VERSION_STRING }),
+        snapshot: () => this.snapshotContent(),
+      });
+      body = serializeMailPayload({
         to,
         subject: t("mail.subject", { stamp }),
         text: t("mail.body", { version: PLUGIN_VERSION_STRING }),
@@ -1356,20 +1385,44 @@ export class App {
         smtp,
         useSaved,
         verifyOnly,
-      }),
-    }, MAIL_CLIENT_SEND_TIMEOUT_MS);
+      });
+    } catch (error: any) {
+      const stage = mailErrorStage(error) || "export";
+      const kind = classifyMailSendFailure({ threw: true, stage, errorName: error?.name });
+      this.noteMailSendAttempt({
+        at: new Date().toISOString(), test: verifyOnly, ok: false, kind, stage,
+        ...sanitizeMailDiagnosticError(error),
+      });
+      return { ok: false, status: 0, kind, stage };
+    }
+    let res: Response;
+    try {
+      res = await this.mailFetch(MAIL_PATH, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      }, MAIL_CLIENT_SEND_TIMEOUT_MS);
+    } catch (error: any) {
+      // 只有 fetch 本身抛错才可能是通道不可达/超时
+      const kind = classifyMailSendFailure({ threw: true, stage: "fetch", errorName: error?.name });
+      this.noteMailSendAttempt({
+        at: new Date().toISOString(), test: verifyOnly, ok: false, kind, stage: "fetch",
+        ...sanitizeMailDiagnosticError(error),
+      });
+      return { ok: false, status: 0, kind, stage: "fetch" };
+    }
     if (res.ok) {
-      this.noteMailSendAttempt({ at: new Date().toISOString(), test: verifyOnly, ok: true, status: res.status });
-      return { ok: true, status: res.status };
+      this.noteMailSendAttempt({ at: new Date().toISOString(), test: verifyOnly, ok: true, stage: "fetch", status: res.status });
+      return { ok: true, status: res.status, stage: "fetch" };
     }
     const data = await res.json().catch(() => null);
     this.noteMailCode(data?.code);
-    const kind = classifyMailSendFailure({ status: res.status, code: data?.code });
+    const kind = classifyMailSendFailure({ status: res.status, code: data?.code, stage: "fetch" });
     this.noteMailSendAttempt({
       at: new Date().toISOString(), test: verifyOnly, ok: false,
-      kind, status: res.status, code: data?.code,
+      kind, stage: "fetch", status: res.status, code: data?.code,
     });
-    return { ok: false, status: res.status, code: data?.code, kind };
+    return { ok: false, status: res.status, code: data?.code, kind, stage: "fetch" };
   }
 
   /** 手动验证/发送成功后清除自动备份失败退避状态 */
@@ -1411,7 +1464,11 @@ export class App {
       }
       const result = await this.sendMailBackup(String(data.to), undefined, true, false);
       if (!result.ok) {
-        fail(result.kind || result.code || "send-failed", this.t("mail.autoFailed"));
+        // 导出失败单独记录原因（export-failed），退避口径不变：当天只提示一次
+        fail(
+          result.kind || result.code || "send-failed",
+          result.kind === "export-failed" ? this.t("mail.errExportFailed") : this.t("mail.autoFailed"),
+        );
         return;
       }
       let next = loadBackupRecord(this.storage);
@@ -1420,10 +1477,12 @@ export class App {
       try { this.storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
       this.notify(this.t("mail.autoSent"));
     } catch (error: any) {
-      const kind = classifyMailSendFailure({ threw: true, errorName: error?.name });
+      // sendMailBackup 已分阶段返回、不抛错；这里只剩读配置的 fetch 抛错（fetch 阶段）
+      const stage = mailErrorStage(error) || "fetch";
+      const kind = classifyMailSendFailure({ threw: true, stage, errorName: error?.name });
       this.noteMailSendAttempt({
-        at: new Date().toISOString(), test: false, ok: false, kind,
-        errorName: error?.name ? String(error.name) : "Error",
+        at: new Date().toISOString(), test: false, ok: false, kind, stage,
+        ...sanitizeMailDiagnosticError(error),
       });
       fail(kind, this.t("mail.autoFailed"));
     } finally {
@@ -1435,19 +1494,26 @@ export class App {
   private async saveMailConfig(
     to: string,
     smtp: SmtpSettings,
-  ): Promise<{ ok: boolean; status?: number; code?: string; kind?: MailFailureKind }> {
+  ): Promise<{ ok: boolean; status?: number; code?: string; kind?: MailFailureKind; stage?: MailSendStage }> {
+    let body: string;
+    try {
+      body = serializeMailPayload({ to, smtp });
+    } catch {
+      // 序列化失败与通道无关，不误报路径不可达
+      return { ok: false, kind: "send-failed", stage: "serialize" };
+    }
     try {
       const res = await this.mailFetch(MAIL_CONFIG_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ to, smtp }),
+        body,
       });
       if (res.ok) return { ok: true, status: res.status };
       const code = (await res.json().catch(() => null))?.code;
       this.noteMailCode(code);
-      return { ok: false, status: res.status, code, kind: classifyMailSendFailure({ status: res.status, code }) };
+      return { ok: false, status: res.status, code, kind: classifyMailSendFailure({ status: res.status, code, stage: "fetch" }), stage: "fetch" };
     } catch (error: any) {
-      return { ok: false, kind: classifyMailSendFailure({ threw: true, errorName: error?.name }) };
+      return { ok: false, kind: classifyMailSendFailure({ threw: true, stage: "fetch", errorName: error?.name }), stage: "fetch" };
     }
   }
 
@@ -1482,23 +1548,83 @@ export class App {
     input.click();
   }
 
+  /** 导入浏览器收藏夹 HTML：解析 → 预览计数确认 → 入库（按网址去重，超 5 级平铺） */
+  private importBookmarksFlow(): void {
+    const input = el("input", { attrs: { type: "file", accept: ".html,.htm,text/html" } });
+    input.style.display = "none";
+    this.doc.body.append(input);
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      input.remove();
+      if (!file) return;
+      if (file.size > MAX_FILE_BYTES) {
+        this.notify(this.t("toast.importFail"));
+        return;
+      }
+      const text = await file.text();
+      const parsed = parseBookmarksHtml(text);
+      if (!parsed.links.length && !parsed.folders.length) {
+        this.notify(this.t("toast.importFail"));
+        return;
+      }
+      const existingUrls: Set<string> = new Set((this.store.state.links || []).map((l: any) => String(l.url)));
+      const existingPaths: Set<string> = new Set();
+      for (const cat of this.store.state.categories) {
+        if (cat.kind !== "bookmark-folder") continue;
+        const names = [cat.name];
+        let cur = cat;
+        const seen = new Set([cat.id]);
+        while (cur.parentId && !seen.has(cur.parentId)) {
+          const parent = this.store.state.categories.find((c) => c.id === cur.parentId);
+          if (!parent) break;
+          names.unshift(parent.name);
+          seen.add(parent.id);
+          cur = parent;
+        }
+        existingPaths.add(names.join("\u0001"));
+      }
+      const plan = planBookmarkImport(parsed, existingUrls, existingPaths);
+      const yes = await confirmDialog(
+        this.t("bookmarks.import"),
+        this.t("bookmarks.preview", {
+          folders: plan.folderCount, links: plan.linkCount, skipped: plan.skippedCount,
+        }),
+        this.t("header.import"), this.t("edit.cancel"),
+      );
+      if (!yes) return;
+      const result = this.store.importBookmarks(parsed);
+      this.ui.bookmarksHidden = false;
+      this.ui.bookmarksCollapsed = false;
+      saveUI(this.storage, this.ui);
+      this.notify(this.t("bookmarks.done", {
+        folders: result.foldersCreated, links: result.linksAdded, skipped: result.skipped,
+      }));
+      this.panel?.view.render();
+    });
+    input.click();
+  }
+
   private async applyImport(text: string, filename: string): Promise<void> {
     const isJson = /\.json$/i.test(filename) || text.trim().startsWith("{");
     let cards: any[] = [];
     let categories: any[] = [];
+    let links: any[] = [];
     let tagColors: Record<string, string> = {};
     if (isJson) {
       const parsed = parseJson(text);
       if (!parsed.ok) return this.notify(this.t("toast.importFail"));
       cards = parsed.data!.cards || [];
       categories = parsed.data!.categories || [];
+      links = parsed.data!.links || [];
       tagColors = sanitizeTagColors(parsed.data!.ui?.tagColors);
     } else {
       const parsed = parseMarkdown(text);
       cards = parsed.cards || [];
+      categories = parsed.categories || [];
+      links = parsed.links || [];
       tagColors = sanitizeTagColors(parsed.tagColors);
     }
-    if (!cards.length) return this.notify(this.t("toast.importFail"));
+    if (!cards.length && !links.length && !categories.length) return this.notify(this.t("toast.importFail"));
 
     const total = cards.length;
     const replace = await confirmDialog(
@@ -1507,7 +1633,7 @@ export class App {
       this.t("import.replace"),
       this.t("import.merge"),
     );
-    const result = this.store.importCards(cards, categories, replace ? "replace" : "merge");
+    const result = this.store.importCards(cards, categories, replace ? "replace" : "merge", links);
     if (Object.keys(tagColors).length) {
       this.ui.tagColors = { ...(this.ui.tagColors || {}), ...tagColors };
     }
@@ -1527,16 +1653,8 @@ export function createApp(ctx: any): App {
   return new App(ctx);
 }
 
-/** UTF-8 文本 → base64（分块，避免大备份触发参数上限） */
-export function bytesToBase64(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return btoa(binary);
-}
+// UTF-8 文本 → base64 已移至 core/mail.ts（分阶段附件准备共用），此处 re-export 保持兼容
+export { bytesToBase64 };
 
 /**
  * 探活类别 → 界面文案。分类键（mail.routeUnreachable 等）由 i18n 补齐前，
@@ -1560,29 +1678,5 @@ export function mailErrorMessage(t: Translate, status: number, code?: string): s
   return mailFailureMessage(t, classifyMailSendFailure({ status, code }), status, code);
 }
 
-/**
- * 发送/保存失败类别 → 界面文案。只看本次尝试的 kind/status/code，
- * 与探活结果无关：探活正常时发送抛错显示「路径不可达/超时」，永不显示「通道正常」。
- */
-export function mailFailureMessage(
-  t: Translate,
-  kind?: MailFailureKind,
-  status?: number,
-  code?: string,
-): string {
-  switch (kind) {
-    case "unreachable": return t("mail.routeUnreachable");
-    case "timeout": return t("mail.errTimeout");
-    case "not-registered": return t("mail.routeNotRegistered");
-    case "guard-blocked": return t("mail.routeGuardBlocked");
-    case "mail-unavailable": return t("mail.routeMailUnavailable");
-    case "auth": return t("mail.errAuth");
-    case "connect": return t("mail.errConnect");
-    case "tls": return code === "BAD_TLS_COMBO" ? t("mail.errTlsCombo") : t("mail.errTls");
-    case "rejected": return t("mail.errRejected");
-    case "no-saved-config": return t("mail.noSaved");
-    case "too-large": return t("mail.tooLarge");
-    case "bad-request": return t("mail.badSmtp");
-    default: return status ? `${t("mail.failed")} (HTTP ${status})` : t("mail.failed");
-  }
-}
+// 发送失败文案映射已移至 core/mail.ts（可单测），此处 re-export 保持兼容
+export { mailFailureMessage };

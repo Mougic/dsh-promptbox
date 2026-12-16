@@ -1,5 +1,9 @@
 // logic.ts — 面板的纯逻辑（无 DOM），便于直接单测
-import type { Card, Category, State, UIPrefs } from "../core/types.ts";
+import type { Card, Category, LinkItem, State, UIPrefs } from "../core/types.ts";
+import { childCategories, descendantIds, flattenCategoryTree } from "../core/categories.ts";
+import { linkDomain } from "../core/bookmarks.ts";
+
+export { flattenCategoryTree };
 
 export interface View {
   categoryId: string;
@@ -281,16 +285,45 @@ export function remainingDays(deletedAt: number, now: number, retentionDays = 90
   return Math.min(retention, Math.max(0, left));
 }
 
-/** 侧栏可见分类：内置 Tab 在前，用户/预置分类按 order 递增，虚拟 Tab「全部」始终可用 */
+/**
+ * 侧栏/下拉可见分类（v3.2 多级）：深度优先摊平分类树（父后跟子级），
+ * 「全部」固定最前，置顶的顶级分类其次；收藏夹文件夹不进此列表（底部收藏夹区单独渲染）。
+ */
 export function railCategories(state: State): Category[] {
-  return [...state.categories].sort((a, b) => {
-    // 全部固定最前；pin 的分类钉在「全部」之后、其余之前
-    if (a.builtin === "all") return -1;
-    if (b.builtin === "all") return 1;
-    const pinDiff = Number(!!b.pinned) - Number(!!a.pinned);
-    if (pinDiff) return pinDiff;
-    return a.order - b.order;
-  });
+  const cats = (state.categories || []).filter((c) => c.kind !== "bookmark-folder");
+  const all = cats.filter((c) => c.builtin === "all");
+  const roots = childCategories(cats, undefined).filter((c) => c.builtin !== "all");
+  roots.sort((a, b) =>
+    Number(!!b.pinned) - Number(!!a.pinned) || (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
+  const flat = flattenCategoryTree(cats, roots).map((x) => x.cat);
+  const seen = new Set(flat.map((c) => c.id));
+  // 悬空/环节点兜底追加，不丢分类
+  for (const cat of cats) {
+    if (cat.builtin !== "all" && !seen.has(cat.id)) flat.push(cat);
+  }
+  return [...all, ...flat];
+}
+
+/** 下拉选择用分类选项：层级缩进标签（全角空格），排除全部/收藏夹文件夹 */
+export function categorySelectOptions(
+  state: State,
+  locale: CardLocale,
+  opts: { excludeIds?: Set<string> } = {},
+): Array<{ value: string; label: string; depth: number }> {
+  const cats = (state.categories || []).filter((c) => c.kind !== "bookmark-folder" && c.builtin !== "all");
+  const roots = childCategories(cats, undefined);
+  roots.sort((a, b) =>
+    Number(!!b.pinned) - Number(!!a.pinned) || (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name));
+  const flat = flattenCategoryTree(cats, roots);
+  const seen = new Set(flat.map((x) => x.cat.id));
+  for (const cat of cats) if (!seen.has(cat.id)) flat.push({ cat, depth: 1 });
+  return flat
+    .filter((x) => !opts.excludeIds?.has(x.cat.id))
+    .map((x) => ({
+      value: x.cat.id,
+      label: "　".repeat(Math.max(0, x.depth - 1)) + categoryName(x.cat, locale),
+      depth: x.depth,
+    }));
 }
 
 export function activeCards(state: State): Card[] {
@@ -299,11 +332,93 @@ export function activeCards(state: State): Card[] {
 
 export function categoryCards(state: State, categoryId: string): Card[] {
   const list = activeCards(state);
-  const picked = categoryId === "cat_all" ? list : list.filter((c) => c.categoryId === categoryId);
-  return picked.sort((a, b) => a.order - b.order);
+  if (categoryId === "cat_all") return list.sort((a, b) => a.order - b.order);
+  // v3.2 父级筛选含全部子级卡片
+  const ids = new Set([categoryId, ...descendantIds(state.categories || [], categoryId)]);
+  return list.filter((c) => ids.has(c.categoryId)).sort((a, b) => a.order - b.order);
 }
 
-/** 面板主列表：分类 → 标签（多标签 AND）→ 关键词（多关键词 AND，大小写不敏感） */
+// ---------- 搜索推荐排序（v3.2 综合分，可测纯函数） ----------
+/**
+ * 综合分权重（写死常量，单测固化）：
+ * 匹配度（每关键词取最高命中字段）：标题 100（完全相等 +40、前缀 +20）> 标签 60 > 徽标 50 > 正文 20；
+ * 使用频率：log1p(usageCount) * 8，封顶 40；
+ * 固定：pinned +30；
+ * 最近使用：30 * exp(-距今天数/30)，从未使用为 0。
+ * 空查询时匹配度为 0，即按固定+高频+最近推荐。
+ */
+export const SEARCH_WEIGHTS = {
+  title: 100,
+  titleExactBonus: 40,
+  titlePrefixBonus: 20,
+  tag: 60,
+  badge: 50,
+  prompt: 20,
+  usageFactor: 8,
+  usageCap: 40,
+  pinned: 30,
+  recency: 30,
+  recencyHalfLifeDays: 30,
+} as const;
+
+export function cardSearchScore(
+  card: Card,
+  query: string,
+  cards: Card[] = [],
+  now: number = Date.now(),
+): number {
+  const kw = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let score = 0;
+  // 空查询快路径：不拼字段，只算固定/频率/最近（首屏派生性能）
+  const title = kw.length ? [card.title, card.titleEn || ""].join("\n").toLowerCase() : "";
+  const tags = kw.length ? [...(card.tags || []), ...(card.tagsEn || [])].join("\n").toLowerCase() : "";
+  const badges = kw.length ? [...(card.badges || []), ...(card.badgesEn || [])].join("\n").toLowerCase() : "";
+  const prompt = kw.length ? [cardPromptText(card, cards), card.promptEn || ""].join("\n").toLowerCase() : "";
+  for (const k of kw) {
+    if (title.includes(k)) {
+      score += SEARCH_WEIGHTS.title;
+      const plainTitle = String(card.title || "").toLowerCase();
+      if (plainTitle === k) score += SEARCH_WEIGHTS.titleExactBonus;
+      else if (plainTitle.startsWith(k)) score += SEARCH_WEIGHTS.titlePrefixBonus;
+    } else if (tags.includes(k)) score += SEARCH_WEIGHTS.tag;
+    else if (badges.includes(k)) score += SEARCH_WEIGHTS.badge;
+    else if (prompt.includes(k)) score += SEARCH_WEIGHTS.prompt;
+  }
+  score += Math.min(SEARCH_WEIGHTS.usageCap, Math.log1p(Math.max(0, card.usageCount || 0)) * SEARCH_WEIGHTS.usageFactor);
+  if (card.pinned) score += SEARCH_WEIGHTS.pinned;
+  if (card.lastUsedAt && card.lastUsedAt > 0) {
+    const ageDays = Math.max(0, (now - card.lastUsedAt) / 86400000);
+    score += SEARCH_WEIGHTS.recency * Math.exp(-ageDays / SEARCH_WEIGHTS.recencyHalfLifeDays);
+  }
+  return score;
+}
+
+/** 按综合分排序（同分按 order）；不改变输入数组 */
+export function rankCards(cards: Card[], query: string, allCards: Card[] = cards, now: number = Date.now()): Card[] {
+  return [...cards]
+    .map((card) => ({ card, score: cardSearchScore(card, query, allCards, now) }))
+    .sort((a, b) => b.score - a.score || a.card.order - b.card.order || a.card.id.localeCompare(b.card.id))
+    .map((x) => x.card);
+}
+
+/** 收藏夹链接搜索：标题/域名/网址多关键词 AND，标题命中优先 */
+export function searchLinks(links: LinkItem[], query: string): LinkItem[] {
+  const kw = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!kw.length) return [...(links || [])].sort((a, b) => a.order - b.order);
+  const scored: Array<{ link: LinkItem; score: number }> = [];
+  for (const link of links || []) {
+    const title = link.title.toLowerCase();
+    const domain = linkDomain(link.url).toLowerCase();
+    const url = link.url.toLowerCase();
+    if (!kw.every((k) => title.includes(k) || domain.includes(k) || url.includes(k))) continue;
+    let score = 0;
+    for (const k of kw) score += title.includes(k) ? 100 : domain.includes(k) ? 60 : 20;
+    scored.push({ link, score });
+  }
+  return scored.sort((a, b) => b.score - a.score || a.link.order - b.link.order).map((x) => x.link);
+}
+
+/** 面板主列表：分类（含子级）→ 标签（多标签 AND）→ 关键词（多关键词 AND）→ 综合分排序 */
 export function visibleCards(state: State, view: View, sort: SortMode = "usage"): Card[] {
   const base = categoryCards(state, view.categoryId);
   const kw = view.query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -320,7 +435,8 @@ export function visibleCards(state: State, view: View, sort: SortMode = "usage")
     ].join("\n").toLowerCase();
     return kw.every((k) => haystack.includes(k));
   });
-  return sortCards(filtered, sort);
+  // manual 保持拖拽顺序；usage 走综合分（空查询=固定+高频+最近推荐）
+  return sort === "manual" ? sortCards(filtered, sort) : rankCards(filtered, view.query, state.cards);
 }
 
 export function categoryCount(state: State, categoryId: string): number {
@@ -370,7 +486,7 @@ export function clampPopover(
   size: { w: number; h: number },
   viewport: { w: number; h: number },
   opts: { gap?: number; margin?: number; bounds?: Box } = {},
-): { left: number; top: number; maxHeight?: number } {
+): { left: number; top: number; maxHeight?: number; flipped: boolean } {
   const gap = opts.gap ?? 4;
   const margin = opts.margin ?? 8;
   // bounds：浮层允许出现的矩形（默认整个视口；面板内元素传面板矩形，避免压到面板外）
@@ -384,13 +500,14 @@ export function clampPopover(
   const spaceBelow = maxBottom - anchor.bottom;
   const spaceAbove = anchor.top - minTop;
   let top = anchor.bottom + gap;
-  if (h > spaceBelow && spaceAbove > spaceBelow) top = anchor.top - h - gap;
+  const flipped = h > spaceBelow && spaceAbove > spaceBelow;
+  if (flipped) top = anchor.top - h - gap;
   const maxTop = Math.max(minTop, maxBottom - h);
   top = Math.max(minTop, Math.min(top, maxTop));
   let left = anchor.left;
   if (left + w > maxRight) left = maxRight - w;
   left = Math.max(minLeft, left);
-  const result: { left: number; top: number; maxHeight?: number } = { left, top };
+  const result: { left: number; top: number; maxHeight?: number; flipped: boolean } = { left, top, flipped };
   const maxHeight = maxBottom - minTop;
   if (h > maxHeight) result.maxHeight = maxHeight;
   return result;
