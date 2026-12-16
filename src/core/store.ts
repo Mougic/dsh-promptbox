@@ -184,13 +184,14 @@ export function searchCards(cards, query, tag, tagIndex) {
     pool = pool.filter((c) => (ids ? ids.has(c.id) : (c.tags || []).includes(tag)));
   }
   if (!kw.length) { return pool; }
-  return pool.filter((c) =>
-    kw.every((k) =>
-      c.title.toLowerCase().includes(k) ||
-      c.prompt.toLowerCase().includes(k) ||
-      (c.tags || []).some((t) => t.toLowerCase().includes(k)),
-    ),
-  );
+  return pool.filter((c) => {
+    // 双语搜索与面板 visibleCards 同口径：中英标题/正文/标签/徽标都可命中
+    const haystack = [
+      c.title, c.titleEn || "", c.prompt, c.promptEn || "",
+      ...(c.tags || []), ...(c.tagsEn || []), ...(c.badges || []), ...(c.badgesEn || []),
+    ].join("\n").toLowerCase();
+    return kw.every((k) => haystack.includes(k));
+  });
 }
 
 // ---------- order 规则（2.6） ----------
@@ -339,9 +340,11 @@ export class Store {
       userModified: data.userModified, sourceCardId: data.sourceCardId,
       manualVars: typeof data.manualVars === "boolean" ? data.manualVars : undefined,
     };
-    // 新建卡默认把所属分类名加入 tags（3.2⑤）
+    // 新建卡默认把所属分类名加入 tags（3.2⑤）；英文界面用英文分类名，
+    // 收藏副本（skipCategoryTag）不加，避免快捷区中文标签残留
     const cat = this.state.categories.find((c) => c.id === card.categoryId);
-    if (cat && !card.tags.includes(cat.name)) card.tags.push(cat.name);
+    const catTag = cat ? (data.locale === "en" && cat.nameEn ? cat.nameEn : cat.name) : "";
+    if (cat && !data.skipCategoryTag && catTag && !card.tags.includes(catTag)) card.tags.push(catTag);
     this.state.cards.push(card);
     this.save();
     return card;
@@ -352,12 +355,17 @@ export class Store {
     if (!c || c.deletedAt) return null;
     if (patch.title != null) { if (!String(patch.title).trim()) return null; c.title = patch.title; } // 标题必填
     if (patch.prompt != null) c.prompt = patch.prompt;
-    if (patch.titleEn != null) c.titleEn = patch.titleEn;
-    if (patch.promptEn != null) c.promptEn = patch.promptEn;
+    // 英文字段：传字符串更新，传 null 明确清除（中文界面改过预置卡后英文对应失效）
+    if (patch.titleEn === null) delete c.titleEn;
+    else if (patch.titleEn != null) c.titleEn = patch.titleEn;
+    if (patch.promptEn === null) delete c.promptEn;
+    else if (patch.promptEn != null) c.promptEn = patch.promptEn;
     if (patch.tags != null) c.tags = dedupe(patch.tags);
     if (patch.badges != null) c.badges = patch.badges;
-    if (patch.badgesEn != null) c.badgesEn = patch.badgesEn;
-    if (patch.tagsEn != null) c.tagsEn = patch.tagsEn;
+    if (patch.badgesEn === null) delete c.badgesEn;
+    else if (patch.badgesEn != null) c.badgesEn = patch.badgesEn;
+    if (patch.tagsEn === null) delete c.tagsEn;
+    else if (patch.tagsEn != null) c.tagsEn = patch.tagsEn;
     if (typeof patch.pinned === "boolean") c.pinned = patch.pinned;
     if (patch.categoryId != null) c.categoryId = patch.categoryId;
     if (patch.manualVars === null) delete c.manualVars; // 清除显式设置，回到自动判定
@@ -428,14 +436,16 @@ export class Store {
     return c;
   }
 
-  duplicateCard(id) { // 复制：标题「副本」，紧随原卡（3.2④）
+  duplicateCard(id, titleBase = "副本") { // 复制：标题「副本/Copy」，紧随原卡（3.2④）
     const src = this.state.cards.find((x) => x.id === id && !x.deletedAt);
     if (!src) return null;
-    let n = 1, title = "副本";
-    const siblings = this.state.cards.filter((c) => !c.deletedAt && c.categoryId === src.categoryId && /^副本( \d+)?$/.test(c.title));
-    n = siblings.length + 1;
-    title = n === 1 ? "副本" : "副本 " + n;
-    const copy = { ...src, id: genId("pp"), title, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined, presetId: undefined, presetVersion: undefined, userModified: undefined };
+    const base = String(titleBase || "副本");
+    const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const siblings = this.state.cards.filter((c) => !c.deletedAt && c.categoryId === src.categoryId && new RegExp(`^${escaped}( \\d+)?$`).test(c.title));
+    const n = siblings.length + 1;
+    const title = n === 1 ? base : base + " " + n;
+    // 副本是自定义卡：清掉预置英文对应，避免英文界面显示原预置标题/正文
+    const copy = { ...src, id: genId("pp"), title, titleEn: undefined, promptEn: undefined, badgesEn: undefined, tagsEn: undefined, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined, presetId: undefined, presetVersion: undefined, userModified: undefined };
     this.state.cards.push(copy);
     // 仅当相邻 order 差 < 1 时才全量重排（规格 2.6），避免打乱用户拖拽后的顺序
     if (needsReorder(this.state.cards, src.categoryId)) normalizeOrder(this.state.cards, src.categoryId);
@@ -452,7 +462,7 @@ export class Store {
       title: src.title, prompt: src.prompt, titleEn: src.titleEn, promptEn: src.promptEn,
       categoryId: BUILTIN_IDS.quick, tags: [...src.tags], badges: [...src.badges],
       badgesEn: src.badgesEn ? [...src.badgesEn] : undefined, tagsEn: src.tagsEn ? [...src.tagsEn] : undefined,
-      sourceCardId: id, manualVars: src.manualVars,
+      sourceCardId: id, manualVars: src.manualVars, skipCategoryTag: true,
     });
     return copy;
   }
@@ -516,11 +526,13 @@ export class Store {
     return cat;
   }
 
-  renameCategory(id, name) {
+  renameCategory(id, name, field = "name") {
     const cat = this.state.categories.find((c) => c.id === id);
     if (!cat) throw new Error("NOT_FOUND");
     if (!name || !String(name).trim()) throw new Error("EMPTY_NAME");
-    cat.name = name;
+    // 英文界面重命名预置分类只改英文名；中文界面改名后清英文名（变为自定义名）
+    if (field === "nameEn" && cat.nameEn) cat.nameEn = name;
+    else { cat.name = name; delete cat.nameEn; }
     this.save();
     return cat;
   }

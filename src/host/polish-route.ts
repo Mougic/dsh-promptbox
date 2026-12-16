@@ -69,7 +69,7 @@ export function createHandler(ctx: any) {
 
     let result: { text: string; via: string } | null = null;
     try {
-      result = await completeWithHost(ctx, buildPolishInstruction(text));
+      result = await completeWithHost(ctx, buildPolishInstruction(text, payload?.locale === "en" ? "en" : "zh"));
     } catch {
       result = null;
     }

@@ -1,111 +1,119 @@
-# PromptBox（提示词盒子）· dsh-promptbox
+# PromptBox · dsh-promptbox
 
 [![CI](https://github.com/Mougic/dsh-promptbox/actions/workflows/ci.yml/badge.svg)](https://github.com/Mougic/dsh-promptbox/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3E%3D24-green)
+![Node](https://img.shields.io/badge/node-%5E22.19%20%7C%7C%20%3D24-green)
 
-面向 [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) Web 客户端的提示词库插件。
+[简体中文](README.zh-CN.md)
 
-在对话输入框旁一键调出提示词库：按分类浏览、搜索、收藏、单击填入；任意一条 AI 回复可「另存为提示词」；支持 Markdown / JSON 导入导出与本地备份。全部数据存在浏览器 localStorage，不上传任何服务器。
+A prompt library plugin for the [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) web client.
 
-## 安装
+Open your prompt library right beside the composer: browse by category, search, favorite, and insert in one click. Save any AI reply as a prompt. Import/export Markdown or JSON, with local backups. All data stays in browser localStorage — nothing is uploaded to any server.
+
+![PromptBox panel](docs/images/panel.svg)
+
+## Install
 
 ```bash
-# Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.0.0
+# From Git (prebuilt artifacts are committed; no build approval needed)
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.1.0
 
-# 本地目录（开发调试）
+# Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
 
-# 安装后确认行已进入配置树
+# Confirm the plugin row is in the config tree
 dsh --profile web --dump-config | grep dsh-promptbox
 ```
 
-重启 DSH 后，输入框「AI 控制电脑」按钮右侧会出现「提示词」入口；该按钮不存在时自动降级为输入框右上角浮层。
+After restarting DSH, a “Prompts” entry appears next to the composer's AI control button; if that button is absent, PromptBox falls back to a floating entry at the composer's top-right corner.
 
-> 从 Git 安装时请带上 tag 或 commit：`pnpm` 对 git 依赖默认不执行构建脚本，本仓库已提交 `lib/` 产物，因此安装过程不需要任何授权；但如果指向分支 HEAD，后续提交可能改变你实际运行的代码。
+> Always install from Git with a tag or commit. `pnpm` does not run build scripts for git dependencies by default, and this repo commits its `lib/` artifacts, so installation needs no approval; pointing at a branch HEAD may change the code you actually run.
 >
-> **更新时不要用裸 Git 仓库 URL 重装**（如只填 `https://github.com/Mougic/dsh-promptbox.git`）：已装过同一 URL 时依赖规格没有变化，DSH 安装器会报「无法从依赖变更中确定安装了哪一个包」。更新必须用带版本标签的规格 `dsh-promptbox@github:Mougic/dsh-promptbox#vX.Y.Z`（标签变化才产生依赖变更）；或先卸载旧版再用裸 URL 安装。
+> **Do not update by reinstalling the bare Git URL** (for example only `https://github.com/Mougic/dsh-promptbox.git`). If that URL is already installed, the dependency spec does not change and the DSH installer reports that it cannot determine which package was installed from the dependency change. Update with a version-tagged spec, `dsh-promptbox@github:Mougic/dsh-promptbox#vX.Y.Z`, or uninstall the old version first.
 
-## 安全更新
+## Safe update
 
-1. 打开 PromptBox，进入「备份查看 → 备份并更新」。
-2. 输入目标版本标签（例如 `v3.0.0`），点击「备份并继续」。
-3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
-4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
+1. Open PromptBox, go to **Settings → Data → Back up and update**.
+2. Enter the target version tag (for example `v3.1.0`) and choose **Back up and continue**.
+3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
+4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 
-> DSH 的 `dsh plugin` 命令直接转发给 `pnpm`，没有插件更新前钩子。因此只有从上述入口开始的流程受“先备份、后更新”约束；直接执行 CLI 或使用宿主其他更新入口不会被网页插件拦截。
+> The `dsh plugin` command forwards directly to `pnpm` and has no pre-update hook. Only the flow started from the entry above is covered by “back up first, then update”; running the CLI directly or using another host update entry is not intercepted by the web plugin.
 
-## 功能
+## Features
 
-- **分类面板**：⚡ 快捷区 / 全部 / 8 个预置分类 / 新导入 / 最近删除
-- **搜索与筛选**：多关键词 AND、大小写不敏感、多标签组合筛选（AND）
-- **一键填入**：单击卡片写入输入框；含 `{{变量}}` 的提示词先弹窗填充；输入框已有内容时询问「替换 / 追加到末尾」，手动选区只换选区、无选区全量替换，写入失败自动复制正文兜底并提示粘贴
-- **预览浏览**：卡片右上角「预览」按钮打开浏览界面，标题与 tag 在顶部、正文可编辑；修改后可选本次有效 / 覆盖保存 / 另存为新卡，底部取消 / 追加 / 替换，全程不弹变量填写、直接填入原文占位
-- **收藏与快捷**：星标复制到快捷区，取消收藏只删副本；快捷区固定卡（按源卡）在前、其余按源卡使用频率降序
-- **另存为提示词**：AI 回复的操作行内多一枚按钮，一键把回复存成提示词
-- **编辑与整理**：新建 / 编辑 / 复制 / 移动分类 / 软删与恢复 / 彻底删除
-- **导入导出**：Markdown（带元数据注释，可回环）与 JSON，合并或覆盖两种导入方式
-- **AI 提示词格式**：调用宿主已配置的模型把内容整理成标准提示词模板（角色 / 背景 / 目标 / 输入 / 约束 / 输出格式 / 验收标准）；正文为空时直接填入标准模板骨架、不走 AI；宿主不提供模型通道时套用本地模板
-- **月度备份快照**：每月首次打开时自动在本地保存 Markdown + JSON 快照，面板「备份查看」可回看与导出
-- **安全更新**：「备份查看 → 备份并更新」先保存快照并导出 Markdown + JSON，成功后才显示更新命令
-- **发送邮箱**：导出菜单可把 Markdown + JSON 备份作为附件，经本机 SMTP 发送到指定邮箱；内置 QQ / 163 / 126 / Gmail / Outlook 预设，可先验证连接，勾选「记住」后授权码由宿主保存到 `~/.dsh/promptbox-mail.json`（0600），不写入浏览器存储与导出文件
-- **快捷键帮助**：面板右上角帮助按钮或按 `?` 查看全部按键
-- **新版本提示**：面板头部按 GitHub 最新 release 提示可更新版本（每 6 小时最多检查一次，离线静默）
-- **备份可迁移配色**：Markdown / JSON 备份会带上徽标颜色，导入后自动恢复
-- **快捷区空状态**：没有快捷卡片时给出说明，点击进入面板收藏
-- **预置仅首装**：全新安装注入 35 张预置卡（8 分类，中英同步）；旧用户升级不新增、不更新、不显示有更新徽标，现有卡片与分类原样保留
-- **自动邮件备份**：可设每天 / 每周 / 每月，到期时打开插件自动发送，失败提示并下次重试
-- **中英双语**：面板文案与预置标题/正文跟随语言，用户自定义内容不翻译
+- **Category panel**: ⚡ Quick / All / 8 preset categories / New imports / Recently deleted
+- **Search and filters**: multi-keyword AND, case-insensitive, multi-tag AND filtering
+- **One-click insert**: click a card to write it into the composer; prompts with `{{variables}}` open a fill dialog first; existing composer content asks replace vs. append; a manual selection is replaced only in place, no selection replaces everything; a real write failure copies the text as a fallback and tells you to paste
+- **Variables**: `{{name}}`, defaults `{{name=default}}`, single choice `{{name=[option 1|option 2]}}`, and system macros `{{$date}}` / `{{$time}}` that fill automatically without a dialog; the fill dialog previews the completed prompt live; last filled values are remembered per card
+- **Preview**: the Preview button at a card's top-right opens a reading view — title and tags on top, editable body; after edits choose use once (default) / overwrite / save as a new card; Cancel / Append / Replace at the bottom; no variable dialog in this flow
+- **Favorites and quick strip**: star copies a card to Quick; un-starring removes only the copy; pinned cards (by source card) come first, the rest sort by source-card usage frequency
+- **Save as prompt**: an extra button on each AI reply's action row saves it as a prompt
+- **Edit and organize**: create / edit / duplicate / move category / soft-delete and restore / permanent delete
+- **Import/export**: Markdown (with metadata comments, round-trippable) and JSON, merge or overwrite
+- **AI prompt formatting**: uses the host's configured model to structure content into the standard template (role / context / goal / input / constraints / output format / acceptance criteria); empty body inserts the template skeleton directly without AI; without a host model channel it applies the local template
+- **Monthly backup snapshots**: the first open each month saves Markdown + JSON snapshots locally; view and export them under Settings → Data → Backups
+- **Email backup**: send Markdown + JSON backups as attachments through your local SMTP server; QQ / 163 / 126 / Gmail / Outlook presets, connection verification, and optional daily / weekly / monthly automatic sending; a remembered authorization code is stored by the host in `~/.dsh/promptbox-mail.json` (0600), never in browser storage or export files
+- **Settings**: language (中文 / English), data (import / export / backups / back up and update / email backup), and about (version / update notice) in one place
+- **Keyboard help**: the help button in settings, or press `?`
+- **Update notice**: the panel header flags a newer GitHub release (checked at most every 6 hours, silent offline)
+- **Portable badge colors**: Markdown / JSON backups carry badge colors and restore them on import
+- **Presets on first install only**: a fresh install gets 35 preset cards (8 categories, Chinese and English); upgrading never adds, updates, or badges presets — existing cards and categories stay untouched
+- **Bilingual**: UI text and preset titles/bodies/tags follow the selected language; your own content is never translated
 
-## 目录结构
+![Prompt preview](docs/images/preview.svg)
+
+![Quick strip](docs/images/quick-strip.svg)
+
+## Project layout
 
 ```
-lib/                    # 构建产物（已提交，DSH 直接加载）
-  index.js              # host 半体：注册 /promptbox/api/polish、/promptbox/mail、/promptbox/mail-config 路由
-  client.js             # client 半体：window.__ModuleLoader__.load 包裹
-cordis.patch.yml        # 组合包补丁层（id 与包名一致）
+lib/                    # Build artifacts (committed; DSH loads these directly)
+  index.js              # Host half: /promptbox/api/polish, /promptbox/mail, /promptbox/mail-config routes
+  client.js             # Client half: wrapped in window.__ModuleLoader__.load
+cordis.patch.yml        # Bundle patch layer (id matches package name)
 src/
-  core/                 # 环境无关：store、迁移、预置、导入导出、偏好、润色纯逻辑
-  host/                 # Node 半体：润色路由、请求校验、模型通道探测
-  client/               # 浏览器半体：入口挂载、面板、编辑弹窗、DOM 适配
+  core/                 # Environment-free: store, migrations, presets, import/export, prefs, polish logic
+  host/                 # Node half: polish/mail routes, request guards, model channel probing
+  client/               # Browser half: entry mounting, panel, dialogs, DOM adapter
   i18n/                 # zh.json / en.json / presets.en.json
-  tests/                # 190 项单测（含属性测试）+ 性能基准
+  tests/                # Unit + property tests and performance benchmarks
 scripts/
-  build.mjs             # esbuild 产出 lib/（改源码后必须重跑并提交）
-  verify-plugin.mjs     # 打包合规自检（CI 使用）
+  build.mjs             # esbuild → lib/ (rerun and commit after source changes)
+  verify-plugin.mjs     # Packaging compliance check (used by CI)
 docs/
-  capability-matrix.md  # 宿主对接方式与降级路径
-  open-questions.md     # 仍需真机确认的点
+  capability-matrix.md  # Host integration and fallback paths
+  open-questions.md     # Items still needing real-device confirmation
+  images/               # README screenshots (clean demo data)
+promptbox-skill/        # Muse skill edition (see below)
 ```
 
-## 开发
+## Development
 
 ```bash
-npm install          # 仅开发需要（esbuild / typescript）
-npm run build        # 产出 lib/ —— 改完源码必须执行并一起提交
-npm run typecheck    # tsc 双配置：host/核心 与 client 分开
-npm test             # node --test（零依赖运行）
-npm run verify       # manifest / patch / 产物 / id 一致性自检
+npm install          # Development only (esbuild / typescript)
+npm run build        # Produce lib/ — required after source changes, commit it too
+npm run typecheck    # Dual tsconfig: host/core and client separately
+npm test             # node --test (zero-dependency runner)
+npm run verify       # Manifest / patch / artifacts / id consistency check
 npm run pack         # npm pack --dry-run
 ```
 
-约定：
+Conventions:
 
-- `package.json.name`、`cordis.patch.yml` 的 `id`/`name`、`lib/client.js` 里的
-  `__ModuleLoader__.load({ id })` 三处必须完全一致，`npm run verify` 会校验。
-- 不要手改 `lib/`，它由 `scripts/build.mjs` 生成。
-- 宿主的 DOM 差异只改 `src/client/dom.ts`，业务层不直接查选择器。
+- `package.json.name`, the `id`/`name` in `cordis.patch.yml`, and the `__ModuleLoader__.load({ id })` in `lib/client.js` must match exactly; `npm run verify` checks this.
+- Never hand-edit `lib/`; it is generated by `scripts/build.mjs`.
+- Host DOM differences belong in `src/client/dom.ts` only; business logic does not query selectors directly.
 
-## Skill 版
+## Skill edition
 
-[`promptbox-skill/`](promptbox-skill/README.md) 是 v3.0.0 的 Muse skill 版：35 张预置卡 + 自定义卡 + 变量填充 + 导入导出，任何对话里都能调用；与插件数据靠导入导出手动互通，不自动同步。
+[`promptbox-skill/`](promptbox-skill/README.md) is the Muse skill edition: 35 preset cards + custom cards + variable filling (including defaults, single choice, and macros) + import/export, callable from any conversation. Data moves between the plugin and the skill by manual import/export; there is no automatic sync.
 
-## 已知限制
+## Known limitations
 
-1. 入口与「另存为」按钮靠 DOM 定位（多级候选 + 幂等标记），DSH 大改版布局时需要调整 `src/client/dom.ts`。
-2. AI 提示词格式依赖宿主 `webServer` 与 `llm` 服务；缺少任一服务时按钮降级为本地模板，不报错。
-3. 触屏手势、axe-core 自动回归、Safari 导出兜底尚未实现。
+1. The entry and “Save as prompt” buttons rely on DOM positioning (multi-level candidates + idempotent markers); a major DSH layout change requires updating `src/client/dom.ts`.
+2. AI prompt formatting depends on the host `webServer` and `llm` services; without either, the button falls back to the local template without erroring.
+3. Touch gestures, axe-core regression, and Safari export fallback are not implemented yet.
 
 ## License
 

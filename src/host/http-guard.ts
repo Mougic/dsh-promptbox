@@ -58,6 +58,7 @@ export async function readJsonBody(req: IncomingMessage, maxBody: number): Promi
 
 export function sendJson(res: ServerResponse, status: number, body: any): void {
   try {
+    if ((res as any).writableEnded || (res as any).headersSent) return;
     res.statusCode = status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-store");

@@ -4,7 +4,8 @@ import type { Card, Category, State, UIPrefs } from "../core/types.ts";
 import type { Store } from "../core/store.ts";
 import type { Translate, Locale } from "./i18n.ts";
 import {
-  cardPromptText, categoryCount, estimateTokens, extractVariables, formatTime, isDirty, markdownBlocks, matchRanges, quickCards, remainingDays,
+  cardBadges, cardTags, cardTitle, categoryCount, categoryName, estimateTokens, extractVariables, formatTime,
+  hasLocalizedContent, isDirty, localizedCardPrompt, markdownBlocks, matchRanges, quickCards, remainingDays,
   cleanTagLabel, railCategories, recentlyDeleted, resolvePreviewSaveMode, tagTaxonomy, visibleCards, windowLimit,
   type PreviewSaveMode, type SortMode,
 } from "./logic.ts";
@@ -30,6 +31,8 @@ export interface PanelHost {
   onImport(): void;
   onOpenPanel?(): void;
   onBackupView(): void;
+  /** 设置页「备份并更新」：安全更新流程（先备份再给更新命令） */
+  onSafeUpdate(): void;
   onReload(): void;
   onEdit(card: Card | null): void;
   /** 预览界面追加/替换：直接填入原文（含 {{变量}} 占位），不弹变量填写；返回是否已填入或已复制兜底 */
@@ -191,35 +194,10 @@ export class Panel {
       el("span", { class: "pbx-grow" }),
       el("button", {
         class: "pbx-btn pbx-btn-ghost",
-        attrs: { type: "button", title: t("header.lang"), "aria-label": t("header.lang") },
-        on: { click: () => this.toggleLocale() },
-      }, [icon("globe"), el("span", { class: "pbx-btn-label", text: t("header.lang") })]),
-      el("button", {
-        class: "pbx-btn",
-        attrs: { type: "button", title: t("header.import"), "aria-label": t("header.import") },
-        on: { click: () => this.host.onImport() },
-      }, [icon("upload"), el("span", { class: "pbx-btn-label", text: t("header.import") })]),
-      el("button", {
-        class: "pbx-btn",
-        attrs: { type: "button", "aria-haspopup": "menu", title: t("header.export"), "aria-label": t("header.export") },
-        dataset: { exportTrigger: "" },
-        on: {
-          click: (ev: MouseEvent) => {
-            const anchor = ev.currentTarget as HTMLElement;
-            openMenu(anchor, [
-              { label: t("header.exportMd"), onSelect: () => this.host.onExport("md") },
-              { label: t("header.exportJson"), onSelect: () => this.host.onExport("json") },
-              { label: t("header.exportMail"), onSelect: () => this.host.onExport("mail") },
-            ]);
-          },
-        },
-      }, [icon("download"), el("span", { class: "pbx-btn-label", text: t("header.export") })]),
-      el("button", {
-        class: "pbx-btn pbx-btn-ghost",
-        attrs: { type: "button", title: t("header.backup"), "aria-label": t("header.backup") },
-        on: { click: () => this.host.onBackupView() },
-      }, [icon("clock"), el("span", { class: "pbx-btn-label", text: t("header.backup") })]),
-      iconButton("help", t("header.help"), () => openHelpDialog(t, this.latestTag)),
+        attrs: { type: "button", title: t("settings.title"), "aria-label": t("settings.title") },
+        dataset: { settingsTrigger: "" },
+        on: { click: () => this.openSettings() },
+      }, [icon("settings"), el("span", { class: "pbx-btn-label", text: t("settings.title") })]),
       iconButton("close", t("header.close"), () => this.host.onClose()),
     ]);
 
@@ -394,10 +372,10 @@ export class Panel {
     const active = ui.activeCategoryId === cat.id;
     const node = el("button", {
       class: "pbx-rail-item",
-      attrs: { type: "button", "aria-current": String(active), "aria-label": this.host.t("aria.tab", { name: cat.name }) },
+      attrs: { type: "button", "aria-current": String(active), "aria-label": this.host.t("aria.tab", { name: categoryName(cat, this.host.locale) }) },
       dataset: { catId: cat.id },
     }, [
-      el("span", { class: "pbx-rail-label", text: this.host.locale === "en" && cat.nameEn ? cat.nameEn : cat.name }),
+      el("span", { class: "pbx-rail-label", text: categoryName(cat, this.host.locale) }),
       // #11 分类置顶固定小图标（数字左边）
       el("span", {
         class: `pbx-pin${cat.pinned ? " is-pinned" : ""}`,
@@ -450,7 +428,7 @@ export class Panel {
   private renderChips(): void {
     const { ui, t } = this.host;
     const tags = this.selectedTags();
-    const selected = ui.badgeFilter || (tags.length > 1 ? t("tag.selectedCount", { count: tags.length }) : tags[0]) || t("tag.all");
+    const selected = (ui.badgeFilter ? this.badgeLabel(ui.badgeFilter) : "") || (tags.length > 1 ? t("tag.selectedCount", { count: tags.length }) : tags[0]) || t("tag.all");
     const trigger = el("button", {
       class: "pbx-select pbx-select-tag pbx-tag-trigger",
       attrs: { type: "button", "aria-label": t("tag.filterAria"), "aria-haspopup": "true", "aria-expanded": "false" },
@@ -507,7 +485,7 @@ export class Panel {
     const trigger = this.tagSelect.querySelector<HTMLElement>(".pbx-tag-current");
     if (trigger) {
       const t = this.host.t;
-      trigger.textContent = this.host.ui.badgeFilter
+      trigger.textContent = (this.host.ui.badgeFilter ? this.badgeLabel(this.host.ui.badgeFilter) : "")
         || (tags.length > 1 ? t("tag.selectedCount", { count: tags.length }) : tags[0])
         || t("tag.all");
     }
@@ -520,7 +498,7 @@ export class Panel {
       on: { click: () => this.applyTagFilter("") },
     }));
     menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.multiHint") }));
-    const groups = tagTaxonomy(stateOf(this.host));
+    const groups = tagTaxonomy(stateOf(this.host), this.host.locale);
     for (const group of groups) {
       const children = el("div", { class: "pbx-tag-children" });
       children.hidden = true;
@@ -535,7 +513,7 @@ export class Panel {
         class: "pbx-tag-option", attrs: { type: "button" }, dataset: { tagValue: value },
         on: { click: () => this.applyTagFilter(value) },
       }, [el("span", { class: "pbx-menu-check" }), el("span", { class: "pbx-menu-label", text: label })]);
-      for (const badge of group.badges) children.append(option(`b:${badge}`, badge));
+      for (const badge of group.badges) children.append(option(`b:${badge}`, this.badgeLabel(badge)));
       for (const tag of group.tags) children.append(option(`t:${tag}`, tag));
       menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
@@ -628,7 +606,8 @@ export class Panel {
 
   private cardRow(card: Card, index: number): HTMLElement {
     const { t } = this.host;
-    const raw = String(cardPromptText(card, stateOf(this.host).cards) || "").trim();
+    const raw = String(localizedCardPrompt(card, this.host.locale, stateOf(this.host).cards) || "").trim();
+    const title = cardTitle(card, this.host.locale, stateOf(this.host).cards);
     const isLong = raw.length > 120 || raw.split("\n").length > 3 || markdownBlocks(raw).length > 2;
     const selected = this.selection.has(card.id);
 
@@ -652,14 +631,21 @@ export class Panel {
     // #2 徽标独立成行：小字号 + 图标 + 文字
     const badges = el("div", { class: "pbx-badges" });
     if (card.presetId) badges.append(this.badge(t("badge.preset")));
-    for (const badge of (card.badges || []).slice(0, 4)) badges.append(this.badge(badge, false, () => this.filterByBadge(cleanTagLabel(badge))));
-    for (const tag of (card.tags || []).filter((tag) => !(card.badges || []).includes(tag)).slice(0, 4)) {
-      badges.append(this.badge(tag, false, () => this.filterByTag(tag)));
-    }
+    // 徽标显示跟随语言，筛选值仍用原始徽标名（badgeFilter 口径不变）
+    const badgeLabels = cardBadges(card, this.host.locale);
+    (card.badges || []).slice(0, 4).forEach((badge, i) => {
+      badges.append(this.badge(badgeLabels[i] || badge, false, () => this.filterByBadge(cleanTagLabel(badge))));
+    });
+    const tagLabels = cardTags(card, this.host.locale, stateOf(this.host).categories);
+    (card.tags || []).forEach((tag, i) => {
+      if ((card.badges || []).includes(tag)) return;
+      if (badges.childElementCount >= 9) return;
+      badges.append(this.badge(tagLabels[i] || tag, false, () => this.filterByTag(tag)));
+    });
     if (!badges.childElementCount) badges.remove();
 
     const titleRow = el("div", { class: "pbx-card-title" }, [
-      el("span", { class: "pbx-card-name" }, [highlight(card.title, this.query)]),
+      el("span", { class: "pbx-card-name" }, [highlight(title, this.query)]),
     ]);
     titleRow.addEventListener("contextmenu", (ev) => { ev.preventDefault(); this.openCardMenu(titleRow, card); });
     previewWrap.addEventListener("contextmenu", (ev) => { ev.preventDefault(); this.openCardMenu(previewWrap, card); });
@@ -671,7 +657,7 @@ export class Panel {
         tabindex: "0",
         "aria-current": String(index === this.activeIndex),
         "data-active": String(index === this.activeIndex),
-        "aria-label": t("aria.card", { title: card.title }),
+        "aria-label": t("aria.card", { title }),
         "aria-pressed": String(selected),
         draggable: "false",
       },
@@ -689,7 +675,7 @@ export class Panel {
       el("div", { class: "pbx-card-actions" }, [
         el("button", {
           class: "pbx-preview-btn",
-          attrs: { type: "button", title: t("preview.button"), "aria-label": t("preview.aria", { title: card.title }) },
+          attrs: { type: "button", title: t("preview.button"), "aria-label": t("preview.aria", { title }) },
           text: t("preview.button"),
           on: {
             click: (ev: MouseEvent) => {
@@ -738,6 +724,16 @@ export class Panel {
       });
     }
     return node;
+  }
+
+  /** 徽标显示名：英文界面把原始徽标名映射到预置英文徽标，筛选值不变 */
+  private badgeLabel(badge: string): string {
+    if (this.host.locale !== "en") return badge;
+    for (const card of stateOf(this.host).cards) {
+      const at = (card.badges || []).findIndex((b) => cleanTagLabel(b) === badge);
+      if (at >= 0 && card.badgesEn?.[at]) return cleanTagLabel(card.badgesEn[at]);
+    }
+    return badge;
   }
 
   private filterByTag(tag: string): void {
@@ -883,10 +879,10 @@ export class Panel {
     }
     for (const card of items) {
       const cat = state.categories.find((c) => c.id === card.categoryId);
-      const origin = cat ? cat.name : t("recentDeleted.noOrigin");
+      const origin = cat ? categoryName(cat, this.host.locale) : t("recentDeleted.noOrigin");
       this.listEl.append(el("div", { class: "pbx-card", attrs: { role: "listitem" } }, [
         el("div", { class: "pbx-card-main" }, [
-          el("div", { class: "pbx-card-title" }, [el("span", { class: "pbx-card-name", text: card.title })]),
+          el("div", { class: "pbx-card-title" }, [el("span", { class: "pbx-card-name", text: cardTitle(card, this.host.locale, state.cards) })]),
           el("div", { class: "pbx-badges" }, [this.badge(origin)]),
           el("div", { class: "pbx-card-preview" }, [
             el("span", { text: t("recentDeleted.deletedAt", { time: formatTime(card.deletedAt || 0, this.host.locale) }) }),
@@ -967,7 +963,7 @@ export class Panel {
     const targets = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all");
     const select = appleSelect({
       label: t("batch.move"),
-      options: targets.map((cat) => ({ value: cat.id, label: cat.name })),
+      options: targets.map((cat) => ({ value: cat.id, label: categoryName(cat, this.host.locale) })),
       value: targets[0]?.id || "",
     });
     const overlay = openOverlay({ label: t("batch.move"), onClose: () => {} });
@@ -1118,17 +1114,20 @@ export class Panel {
   private openPreview(card: Card): void {
     const t = this.host.t;
     const state = stateOf(this.host);
-    let initial = cardPromptText(card, state.cards);
+    const locale = this.host.locale;
+    const localized = locale === "en" && hasLocalizedContent(card);
+    const title = cardTitle(card, locale, state.cards);
+    let initial = localizedCardPrompt(card, locale, state.cards);
     let selectedSave: PreviewSaveMode = "once";
     let busy = false;
 
-    const overlay = openOverlay({ label: t("preview.title", { title: card.title }), onClose: () => this.render() });
+    const overlay = openOverlay({ label: t("preview.title", { title }), onClose: () => this.render() });
     const unsavedDot = el("span", {
       class: "pbx-unsaved-dot",
       attrs: { title: t("preview.unsaved"), "aria-label": t("preview.unsaved"), hidden: true },
     });
     const head = el("div", { class: "pbx-dialog-head" }, [
-      el("span", { class: "pbx-dialog-title", text: card.title }),
+      el("span", { class: "pbx-dialog-title", text: title }),
       unsavedDot,
       el("span", { class: "pbx-grow" }),
       el("button", {
@@ -1137,7 +1136,7 @@ export class Panel {
         on: { click: () => overlay.close() },
       }, [icon("close")]),
     ]);
-    const tagLabels = [...(card.badges || []), ...(card.tags || [])]
+    const tagLabels = [...cardBadges(card, locale), ...cardTags(card, locale, state.categories)]
       .filter((v, i, all) => v && all.indexOf(v) === i);
     const tagsRow = el("div", { class: "pbx-badges pbx-preview-tags" },
       tagLabels.map((label) => this.badge(label)));
@@ -1179,7 +1178,10 @@ export class Panel {
     const foot = el("div", { class: "pbx-dialog-foot" });
 
     const overwrite = (): boolean => {
-      const updated = this.host.store.updateCard(card.id, { prompt: promptArea.value });
+      // 英文预览覆盖保存写英文正文；中文覆盖保存清英文对应（内容已变，英文不再对应）
+      const updated = this.host.store.updateCard(card.id, localized
+        ? { promptEn: promptArea.value }
+        : { prompt: promptArea.value, titleEn: null, promptEn: null, badgesEn: null, tagsEn: null });
       if (!updated) {
         this.host.toast(t("preview.saveFailed"));
         return false;
@@ -1238,18 +1240,18 @@ export class Panel {
 
     const renderSaveAs = (mode: "append" | "replace") => {
       const categories = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all");
-      const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: card.title, "aria-label": t("edit.field.title") } }) as HTMLInputElement;
+      const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: title, "aria-label": t("edit.field.title") } }) as HTMLInputElement;
       const categorySelect = appleSelect({
         label: t("edit.field.category"),
         options: categories.map((cat) => ({
           value: cat.id,
-          label: this.host.locale === "en" && cat.nameEn ? cat.nameEn : cat.name,
+          label: categoryName(cat, locale),
         })),
         value: categories.some((c) => c.id === card.categoryId) ? card.categoryId : (categories[0]?.id || "cat_import"),
       });
       const tagInput = el("input", {
         class: "pbx-input",
-        attrs: { type: "text", value: (card.tags || []).join(", "), "aria-label": t("edit.field.tags") },
+        attrs: { type: "text", value: cardTags(card, locale, state.categories).join(", "), "aria-label": t("edit.field.tags") },
       }) as HTMLInputElement;
       const manualInitial = card.manualVars ?? extractVariables(promptArea.value).length > 0;
       const manualSelect = appleSelect({
@@ -1299,10 +1301,10 @@ export class Panel {
                   prompt: promptArea.value,
                   categoryId: categorySelect.value,
                   tags: tagInput.value.split(/[,，]/).map((v) => v.trim()).filter(Boolean),
-                  badges: [...(card.badges || [])],
-                  badgesEn: card.badgesEn ? [...card.badgesEn] : undefined,
-                  tagsEn: card.tagsEn ? [...card.tagsEn] : undefined,
+                  // 另存为自定义卡：徽标用当前语言文本，不再带预置英文对应
+                  badges: cardBadges(card, locale),
                   manualVars: manualSelect.value === "yes",
+                  locale,
                 });
                 this.host.toast(t("toast.saved"));
                 initial = promptArea.value;
@@ -1372,7 +1374,7 @@ export class Panel {
       { separator: true, label: "", onSelect: () => {} },
       { label: t("preview.button"), onSelect: () => this.openPreview(card) },
       { label: t("menu.edit"), onSelect: () => this.host.onEdit(card) },
-      { label: t("menu.duplicate"), onSelect: () => { this.host.store.duplicateCard(card.id); this.render(); } },
+      { label: t("menu.duplicate"), onSelect: () => { this.host.store.duplicateCard(card.id, t("card.copyTitle")); this.render(); } },
       { label: t("menu.copy"), onSelect: () => { void this.copyPrompt(card); } },
       { label: this.isFavorited(card) ? t("menu.unfavorite") : t("menu.favorite"), onSelect: () => this.toggleFavorite(card) },
       { label: t("menu.move"), onSelect: () => this.moveCard(card) },
@@ -1380,7 +1382,7 @@ export class Panel {
       {
         label: t("menu.delete"), danger: true,
         onSelect: async () => {
-          const yes = await confirmDialog(t("menu.delete"), t("card.delete.confirm", { title: card.title }), t("menu.delete"), t("edit.cancel"));
+          const yes = await confirmDialog(t("menu.delete"), t("card.delete.confirm", { title: cardTitle(card, this.host.locale, stateOf(this.host).cards) }), t("menu.delete"), t("edit.cancel"));
           if (!yes) return;
           this.host.store.removeCard(card.id);
           this.host.toast(t("toast.deleted"), { actionLabel: t("toast.undo"), onAction: () => { this.host.store.restoreCard(card.id); this.render(); } });
@@ -1392,7 +1394,7 @@ export class Panel {
 
   private async copyPrompt(card: Card): Promise<void> {
     try {
-      await navigator.clipboard.writeText(cardPromptText(card, stateOf(this.host).cards) || "");
+      await navigator.clipboard.writeText(localizedCardPrompt(card, this.host.locale, stateOf(this.host).cards) || "");
       this.host.toast(this.host.t("toast.copied"));
     } catch {
       this.host.toast(this.host.t("toast.copyFail"));
@@ -1404,12 +1406,12 @@ export class Panel {
     const targets = railCategories(stateOf(this.host)).filter((c) => c.builtin !== "all" && c.id !== card.categoryId);
     const select = appleSelect({
       label: t("menu.move"),
-      options: targets.map((cat) => ({ value: cat.id, label: cat.name })),
+      options: targets.map((cat) => ({ value: cat.id, label: categoryName(cat, this.host.locale) })),
       value: targets[0]?.id || "",
     });
     const overlay = openOverlay({ label: t("menu.move"), onClose: () => {} });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
-      dialogHead(`${t("menu.move")} · ${card.title}`, t("edit.close"), () => overlay.close()),
+      dialogHead(`${t("menu.move")} · ${cardTitle(card, this.host.locale, stateOf(this.host).cards)}`, t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body" }, [select.root]),
       el("div", { class: "pbx-dialog-foot" }, [
         el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("edit.cancel"), on: { click: () => overlay.close() } }),
@@ -1437,10 +1439,10 @@ export class Panel {
 
   private async renameCategory(cat: Category): Promise<void> {
     const t = this.host.t;
-    const name = await promptDialog(t("menu.rename"), t("edit.field.title"), cat.name, t("edit.save"), t("edit.cancel"));
+    const name = await promptDialog(t("menu.rename"), t("edit.field.title"), categoryName(cat, this.host.locale), t("edit.save"), t("edit.cancel"));
     if (!name) return;
     try {
-      this.host.store.renameCategory(cat.id, name);
+      this.host.store.renameCategory(cat.id, name, this.host.locale === "en" && cat.nameEn ? "nameEn" : "name");
       this.render();
     } catch (error) {
       this.host.toast(String((error as Error).message || error));
@@ -1466,7 +1468,7 @@ export class Panel {
   private async deleteCategory(cat: Category): Promise<void> {
     const t = this.host.t;
     const count = categoryCount(stateOf(this.host), cat.id);
-    const yes = await confirmDialog(t("cat.delete"), t("cat.delete.confirm", { name: cat.name, count }), t("cat.delete"), t("edit.cancel"));
+    const yes = await confirmDialog(t("cat.delete"), t("cat.delete.confirm", { name: categoryName(cat, this.host.locale), count }), t("cat.delete"), t("edit.cancel"));
     if (!yes) return;
     try {
       // 预置分类走 removePresetCategory（升级不复活）；用户自建分类走 removeCategory
@@ -1497,7 +1499,8 @@ export class Panel {
       }
     }
     this.host.store.restoreCard(card.id);
-    const catName = state.categories.find((c) => c.id === card.categoryId)?.name || t("recentDeleted.rebuilt");
+    const restoredCat = state.categories.find((c) => c.id === card.categoryId);
+    const catName = restoredCat ? categoryName(restoredCat, this.host.locale) : t("recentDeleted.rebuilt");
     this.host.toast(recreated ? t("toast.restoredRebuilt") : t("toast.restored", { name: catName }));
     this.render();
   }
@@ -1507,26 +1510,84 @@ export class Panel {
     this.render();
   }
 
-  private toggleLocale(): void {
-    this.host.ui.locale = this.host.ui.locale === "zh" ? "en" : "zh";
-    this.host.saveUI();
-    this.host.toast(this.host.t("toast.langChanged"));
-    this.host.onReload();
+  /**
+   * 设置页（苹果分组列表）：语言单选 / 数据 / 关于。
+   * 原右上角的语言、导入、导出、备份查看、帮助全部收进这里，全可达。
+   */
+  private openSettings(): void {
+    const t = this.host.t;
+    const overlay = openOverlay({ label: t("settings.title"), onClose: () => this.render() });
+    const row = (label: string, opts: { value?: string; checked?: boolean; onSelect: () => void }) =>
+      el("button", {
+        class: "pbx-settings-row",
+        attrs: {
+          type: "button",
+          ...(opts.checked !== undefined ? { role: "radio", "aria-checked": String(opts.checked) } : {}),
+        },
+        on: { click: opts.onSelect },
+      }, [
+        el("span", { class: "pbx-settings-row-label", text: label }),
+        el("span", { class: "pbx-grow" }),
+        opts.value ? el("span", { class: "pbx-settings-row-value", text: opts.value }) : null,
+        opts.checked ? icon("check") : null,
+        opts.checked === undefined && !opts.value ? icon("chevronRight") : null,
+      ]);
+    const group = (title: string, rows: HTMLElement[]) => el("div", { class: "pbx-settings-group" }, [
+      el("div", { class: "pbx-settings-group-title", text: title }),
+      el("div", { class: "pbx-settings-card" }, rows),
+    ]);
+    const closeThen = (action: () => void) => () => { overlay.close(); action(); };
+    const pickLocale = (locale: "zh" | "en") => () => {
+      if (this.host.locale === locale && this.host.ui.locale === locale) return;
+      this.host.ui.locale = locale;
+      this.host.saveUI();
+      overlay.close();
+      this.host.onReload();
+    };
+    const newer = !!this.latestTag && compareVersions(this.latestTag, PLUGIN_VERSION_STRING) > 0;
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      dialogHead(t("settings.title"), t("edit.close"), () => overlay.close()),
+      el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
+        group(t("settings.language"), [
+          row(t("settings.languageZh"), { checked: this.host.locale === "zh", onSelect: pickLocale("zh") }),
+          row(t("settings.languageEn"), { checked: this.host.locale === "en", onSelect: pickLocale("en") }),
+        ]),
+        group(t("settings.data"), [
+          row(t("header.import"), { onSelect: closeThen(() => this.host.onImport()) }),
+          row(t("header.export") + " · " + t("header.exportMd"), { onSelect: closeThen(() => this.host.onExport("md")) }),
+          row(t("header.export") + " · " + t("header.exportJson"), { onSelect: closeThen(() => this.host.onExport("json")) }),
+          row(t("header.backup"), { onSelect: closeThen(() => this.host.onBackupView()) }),
+          row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
+          row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
+        ]),
+        group(t("settings.about"), [
+          row(t("settings.version"), {
+            value: `v${PLUGIN_VERSION_STRING}`,
+            onSelect: () => undefined,
+          }),
+          ...(newer ? [row(t("update.available", { version: this.latestTag as string }), {
+            onSelect: () => window.open(UPDATE_PAGE, "_blank", "noopener"),
+          })] : []),
+          row(t("header.help"), { onSelect: closeThen(() => openHelpDialog(t, this.latestTag)) }),
+        ]),
+      ]),
+    ]));
   }
 }
 
 // ---------- #12 输入区快捷卡片条（与主面板共用同一份数据/卡片结构，仅 compact） ----------
 export function compactCard(host: PanelHost, card: Card, onInsert: (card: Card) => void): HTMLElement {
-  const labels = [...(card.badges || []), ...(card.tags || [])]
+  const title = cardTitle(card, host.locale, stateOf(host).cards);
+  const labels = [...cardBadges(card, host.locale), ...cardTags(card, host.locale, stateOf(host).categories)]
     .map((v) => cleanTagLabel(v))
     .filter((v, i, all) => v && all.indexOf(v) === i)
     .slice(0, 2);
   const node = el("button", {
     class: "pbx-compact-card",
-    attrs: { type: "button", title: card.title, "aria-label": host.t("aria.card", { title: card.title }) },
+    attrs: { type: "button", title, "aria-label": host.t("aria.card", { title }) },
     on: { click: (ev: MouseEvent) => { ev.preventDefault(); onInsert(card); } },
   }, [
-    el("span", { class: "pbx-compact-title", text: card.title }),
+    el("span", { class: "pbx-compact-title", text: title }),
     el("span", { class: "pbx-compact-badges" }, labels.map((label) => {
       const badge = el("span", { class: "pbx-compact-badge", text: label });
       const color = host.ui.tagColors?.[label];
@@ -1542,7 +1603,7 @@ export function compactCard(host: PanelHost, card: Card, onInsert: (card: Card) 
     ev.preventDefault();
     openMenu(node, [
       { label: host.t("menu.edit"), onSelect: () => host.onEdit(card) },
-      { label: host.t("menu.copy"), onSelect: () => { void navigator.clipboard?.writeText(cardPromptText(card, stateOf(host).cards) || ""); } },
+      { label: host.t("menu.copy"), onSelect: () => { void navigator.clipboard?.writeText(localizedCardPrompt(card, host.locale, stateOf(host).cards) || ""); } },
     ]);
   });
   return node;
@@ -1629,18 +1690,20 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     onClose: onDone,
     onCloseRequest: () => requestClose(),
   });
-  const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: options.card?.title ?? "" } });
+  // 英文界面编辑预置卡时编辑英文对应字段；中文界面编辑基础字段并在保存时清英文对应
+  const localizedEdit = host.locale === "en" && !!options.card && hasLocalizedContent(options.card);
+  const titleInput = el("input", { class: "pbx-input", attrs: { type: "text", value: options.card ? cardTitle(options.card, host.locale) : "" } });
   const categorySelect = appleSelect({
     label: t("edit.field.category"),
     options: host.categories().map((cat) => ({
       value: cat.id,
-      label: host.locale === "en" && cat.nameEn ? cat.nameEn : cat.name,
+      label: categoryName(cat, host.locale),
     })),
     value: options.card?.categoryId ?? host.categories()[0]?.id ?? "",
   });
-  const tagInput = el("input", { class: "pbx-input", attrs: { type: "text", value: (options.card?.tags || []).join(", ") } });
+  const tagInput = el("input", { class: "pbx-input", attrs: { type: "text", value: (options.card ? cardTags(options.card, host.locale, host.categories()) : []).join(", ") } });
   const promptArea = el("textarea", { class: "pbx-textarea", attrs: { rows: "8" } });
-  promptArea.value = options.card?.prompt ?? options.presetText ?? "";
+  promptArea.value = options.card ? localizedCardPrompt(options.card, host.locale) : options.presetText ?? "";
   // 变量手动填写：默认显示自动判定（已设 manualVars 用设定值，否则看正文有无 {{变量}}）
   const manualVarsInitial =
     (options.card as (Card & { manualVars?: boolean }) | null)?.manualVars ??
@@ -1710,7 +1773,7 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
   };
   const renderColorRows = () => {
     const editedTags = tagInput.value.split(/[,，]/).map((s) => cleanTagLabel(s)).filter(Boolean);
-    const tags = [...(options.card?.badges || []), ...editedTags]
+    const tags = [...(options.card ? cardBadges(options.card, host.locale) : []), ...editedTags]
       .map((v) => cleanTagLabel(v))
       .filter((v, i, all) => v && all.indexOf(v) === i);
     colorRows.replaceChildren();
@@ -1794,11 +1857,13 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     const manualVars = manualVarsSelect.value === "yes";
     try {
       if (options.card) {
-        const updated = host.store.updateCard(options.card.id, { title, prompt: promptArea.value, tags, categoryId, manualVars });
+        const updated = host.store.updateCard(options.card.id, localizedEdit
+          ? { titleEn: title, promptEn: promptArea.value, tagsEn: tags, categoryId, manualVars }
+          : { title, prompt: promptArea.value, tags, categoryId, manualVars, titleEn: null, promptEn: null, badgesEn: null, tagsEn: null });
         if (!updated) { errorLine.textContent = t("edit.title.required"); return false; }
         host.onSaved(updated);
       } else {
-        host.onSaved(host.store.addCard({ title, prompt: promptArea.value, tags, categoryId, manualVars }));
+        host.onSaved(host.store.addCard({ title, prompt: promptArea.value, tags, categoryId, manualVars, locale: host.locale }));
       }
       return true;
     } catch (error) {
@@ -1892,7 +1957,7 @@ export function openHelpDialog(t: Translate, latest?: string | null): void {
   const rows: [string, string][] = [
     ["↑ ↓", t("help.move")],
     ["Enter / Space", t("help.insert")],
-    ["Ctrl/⌘ + 点击", t("help.multi")],
+    [t("help.ctrlClick"), t("help.multi")],
     ["Shift + 点击", t("help.range")],
     ["← →", t("help.strip")],
     ["?", t("help.open")],
@@ -1971,7 +2036,7 @@ export function openHelpDialog(t: Translate, latest?: string | null): void {
   ]));
 }
 
-// ---------- 备份查看：月度本地快照列表 ----------
+// ---------- 备份查看：状态行 + 快照列表 + 立即备份（备份并更新在设置里） ----------
 export interface BackupDialogHost {
   t: Translate;
   locale: Locale;
@@ -1979,41 +2044,46 @@ export interface BackupDialogHost {
   onBackupNow(): void;
   onExportSnapshot(id: string, kind: "md" | "json"): void;
   onDeleteSnapshot(id: string): void;
-  onSafeUpdate(): void;
   onClosed(): void;
 }
 
 export function openBackupDialog(host: BackupDialogHost): void {
   const t = host.t;
   const overlay = openOverlay({ label: t("backup.title"), onClose: host.onClosed });
+  const statusEl = el("p", { class: "pbx-sub pbx-backup-status", attrs: { role: "status" } });
   const listEl = el("div", { class: "pbx-backup-list" });
-  const sizeText = (snap: Snapshot) =>
-    t("backup.snapshotSize", {
-      md: Math.max(1, Math.round(snap.md.length / 1024)),
-      json: Math.max(1, Math.round(snap.json.length / 1024)),
-    });
 
   const render = () => {
     const items = host.list();
+    statusEl.textContent = items.length
+      ? t("backup.status", { time: formatTime(items[0].at, host.locale), count: items.length })
+      : t("backup.statusNone", { count: 0 });
     listEl.replaceChildren();
     if (!items.length) {
       listEl.append(el("div", { class: "pbx-empty" }, [
         el("div", { class: "pbx-empty-title", text: t("backup.snapshots.empty") }),
-        el("div", { text: t("backup.snapshotMonthly") }),
       ]));
       return;
     }
     for (const snap of items) {
+      const exportBtn = el("button", {
+        class: "pbx-btn",
+        attrs: { type: "button", "aria-haspopup": "menu" },
+        text: t("backup.export"),
+        on: {
+          click: (ev: MouseEvent) => {
+            openMenu(ev.currentTarget as HTMLElement, [
+              { label: t("backup.exportMd"), onSelect: () => host.onExportSnapshot(snap.id, "md") },
+              { label: t("backup.exportJson"), onSelect: () => host.onExportSnapshot(snap.id, "json") },
+            ]);
+          },
+        },
+      });
       listEl.append(el("div", { class: "pbx-backup-item" }, [
-        el("div", { class: "pbx-card-main" }, [
-          el("div", { class: "pbx-card-title" }, [el("span", { text: formatTime(snap.at, host.locale) })]),
-          el("div", { class: "pbx-card-preview" }, [el("span", { text: sizeText(snap) })]),
-        ]),
-        el("div", { class: "pbx-card-actions", attrs: { style: "opacity:1" } }, [
-          el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("backup.exportMd"), on: { click: () => host.onExportSnapshot(snap.id, "md") } }),
-          el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("backup.exportJson"), on: { click: () => host.onExportSnapshot(snap.id, "json") } }),
-          iconButton("trash", t("backup.deleteSnapshot"), () => { host.onDeleteSnapshot(snap.id); render(); }),
-        ]),
+        el("span", { class: "pbx-backup-date", text: formatTime(snap.at, host.locale) }),
+        el("span", { class: "pbx-grow" }),
+        exportBtn,
+        iconButton("trash", t("backup.deleteSnapshot"), () => { host.onDeleteSnapshot(snap.id); render(); }),
       ]));
     }
   };
@@ -2021,14 +2091,9 @@ export function openBackupDialog(host: BackupDialogHost): void {
 
   overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
     dialogHead(t("backup.title"), t("edit.close"), () => overlay.close()),
-    el("div", { class: "pbx-dialog-body" }, [
-      el("p", { class: "pbx-sub", text: t("backup.snapshotMonthly") }),
-      listEl,
-    ]),
+    el("div", { class: "pbx-dialog-body" }, [statusEl, listEl]),
     el("div", { class: "pbx-dialog-foot" }, [
-      el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("backup.now"), on: { click: () => { host.onBackupNow(); render(); } } }),
-      el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("update.entry"), on: { click: () => { overlay.close(); host.onSafeUpdate(); } } }),
-      el("button", { class: "pbx-btn", attrs: { type: "button" }, text: t("header.close"), on: { click: () => overlay.close() } }),
+      el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("backup.now"), on: { click: () => { host.onBackupNow(); render(); } } }),
     ]),
   ]));
 }

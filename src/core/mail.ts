@@ -26,6 +26,59 @@ export type RouteProbeCategory =
   | "mail-unavailable" // 路由通但 nodemailer 不可加载：邮件组件未装
   | "http-error";      // 其他 HTTP 状态
 
+/** 客户端发送请求超时（毫秒）：须大于 host 侧总超时，保证先拿到 host 的 JSON 分类回包 */
+export const MAIL_CLIENT_SEND_TIMEOUT_MS = 50000;
+/** 客户端探活/配置请求超时（毫秒） */
+export const MAIL_CLIENT_ROUTE_TIMEOUT_MS = 15000;
+/** host 侧 verify/sendMail 总超时（毫秒）：超时回 JSON {code:"MAIL_TIMEOUT"}，不挂死不断连 */
+export const MAIL_HOST_TIMEOUT_MS = 40000;
+
+/**
+ * 一次发送/验证尝试的真实失败类别（与探活类别严格分离）。
+ * 界面文案只能由本次尝试的 status/code/抛错决定，绝不能借用探活结果：
+ * 探活 ok 时发送抛错是 "unreachable"，不是「通道正常」。
+ */
+export type MailFailureKind =
+  | "unreachable"      // fetch 抛错：本地路由路径不可达
+  | "timeout"          // 客户端 AbortController 超时或 host 回 MAIL_TIMEOUT
+  | "not-registered"   // HTTP 404
+  | "guard-blocked"    // HTTP 403
+  | "mail-unavailable" // HTTP 501 / MAIL_UNAVAILABLE
+  | "auth"             // SMTP 认证失败
+  | "connect"          // SMTP 连接失败
+  | "tls"              // SMTP TLS/证书失败（含端口/SSL 组合错误）
+  | "rejected"         // SMTP 拒收
+  | "no-saved-config"  // useSaved 但宿主无已保存配置
+  | "too-large"        // HTTP 413 / BODY_TOO_LARGE
+  | "bad-request"      // HTTP 400 参数校验失败
+  | "http-error"       // 其他 HTTP 状态
+  | "send-failed";     // host 兜底 SEND_FAILED / 未知
+
+export function classifyMailSendFailure(input: {
+  threw?: boolean;
+  timedOut?: boolean;
+  errorName?: string;
+  status?: number;
+  code?: string;
+}): MailFailureKind {
+  if (input.timedOut || input.errorName === "TimeoutError" || input.errorName === "AbortError") return "timeout";
+  if (input.threw) return "unreachable";
+  const code = String(input.code || "").toUpperCase();
+  if (code === "MAIL_TIMEOUT") return "timeout";
+  if (input.status === 404) return "not-registered";
+  if (input.status === 403) return "guard-blocked";
+  if (input.status === 501 || code === "MAIL_UNAVAILABLE") return "mail-unavailable";
+  if (code === "MAIL_AUTH_FAILED") return "auth";
+  if (code === "MAIL_CONNECT_FAILED") return "connect";
+  if (code === "MAIL_TLS_FAILED" || code === "BAD_TLS_COMBO") return "tls";
+  if (code === "MAIL_REJECTED") return "rejected";
+  if (code === "NO_SAVED_CONFIG") return "no-saved-config";
+  if (input.status === 413 || code === "BODY_TOO_LARGE") return "too-large";
+  if (input.status === 400) return "bad-request";
+  if (typeof input.status === "number" && input.status >= 400) return "http-error";
+  return "send-failed";
+}
+
 /** 探活类别 → 状态色调：正常绿、其余红（进行中由界面用 info） */
 export function routeStatusTone(category: RouteProbeCategory): "success" | "error" {
   return category === "ok" ? "success" : "error";
@@ -200,6 +253,10 @@ export function classifyMailError(err: unknown): string {
   const code = typeof e.code === "string" ? e.code.toUpperCase() : "";
   const responseCode = typeof e.responseCode === "number" ? e.responseCode : Number(e.responseCode) || 0;
   const command = typeof e.command === "string" ? e.command.toUpperCase() : "";
+
+  // host 总超时（withTimeout 抛出的固定 code）：单独分类，界面提示超时而非笼统连接失败。
+  // nodemailer 自身 ETIMEDOUT 仍归连接失败（历史口径不变）。
+  if (code === "MAIL_TIMEOUT") return "MAIL_TIMEOUT";
 
   // 认证失败：EAUTH / 535（及 530 需认证、534 机制过弱）/ AUTH 命令被 5xx 拒
   if (code === "EAUTH" || responseCode === 535 || responseCode === 530 || responseCode === 534) {

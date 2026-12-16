@@ -205,6 +205,90 @@ function sameComposerText(a: string, b: string): boolean {
   return norm(a) === norm(b);
 }
 
+/**
+ * 填入校验规范化：宿主富文本编辑器常把 Markdown 渲染/重排后再读回
+ * （**加粗**→加粗、# 标题→标题、- 列表→• 列表、链接只剩文字、空白合并、
+ * 智能引号/破折号替换）。两侧同口径规范化后比较，避免「已填入却报失败」。
+ * 规范化只用于判定在场，不改写实际填入内容。
+ */
+export function normalizeForInsertCheck(text: string): string {
+  const lines = String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u00a0\u200b-\u200d\ufeff]/g, " ")
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[—–]/g, "-")
+    .replace(/…/g, "...")
+    .split("\n")
+    .map((line) => line
+      .replace(/^\s{0,3}#{1,6}\s+/, "")          // ATX 标题
+      .replace(/^\s*>\s?/, "")                    // 引用
+      .replace(/^\s*(?:[-*+]|[•·])\s+/, "")       // 无序列表（渲染后常变 •）
+      .replace(/^\s*\d+[.)]\s+/, "")              // 有序列表
+      .replace(/^\s*\[(?: |x|X)\]\s+/, "")        // 任务列表勾选框
+      .replace(/^[☐☑✓]\s*/, "")
+      .replace(/^\s*\|?[\s:|-]+\|?\s*$/, ""));    // 表格分隔行
+  return lines.join("\n")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")     // 图片只剩 alt
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")      // 链接只剩文字
+    .replace(/(\*\*|__|~~|`+|\*|_)/g, "")         // 行内标记
+    .replace(/[•·]/g, "")                         // 列表渲染出的项目符号
+    .replace(/\|/g, " ")                          // 表格竖线
+    .replace(/\s+/g, "");                         // 空白差异全部容忍
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let from = 0;
+  for (;;) {
+    const at = haystack.indexOf(needle, from);
+    if (at < 0) return count;
+    count += 1;
+    from = at + needle.length;
+  }
+}
+
+/**
+ * 判定插入文本是否已在输入框中（规范化包含判定）：
+ * 1) 预期全文规范化后在实际全文中出现 → 在场；
+ * 2) 否则看插入片段：规范化后出现次数比填入前多 → 在场
+ *    （追加同文时旧文本里已有一次，不能误判新的一次已写入）。
+ * existingBefore 缺省时片段出现即算在场。
+ */
+export function insertedTextPresent(
+  actual: string,
+  inserted: string,
+  expectedFull?: string,
+  existingBefore?: string,
+): boolean {
+  const actualNorm = normalizeForInsertCheck(actual);
+  if (expectedFull !== undefined) {
+    const expectedNorm = normalizeForInsertCheck(expectedFull);
+    if (expectedNorm && actualNorm.includes(expectedNorm)) return true;
+    if (!expectedNorm && !normalizeForInsertCheck(inserted)) return true;
+  }
+  const insertedNorm = normalizeForInsertCheck(inserted);
+  if (!insertedNorm) return true;
+  const nowCount = countOccurrences(actualNorm, insertedNorm);
+  if (!nowCount) return false;
+  if (existingBefore === undefined) return true;
+  return nowCount > countOccurrences(normalizeForInsertCheck(existingBefore), insertedNorm);
+}
+
+/** 延迟复检用：读当前输入框全文（innerText/textContent/value 任一）判定插入文本在场 */
+export function composerContainsInserted(
+  composer: Composer,
+  inserted: string,
+  existingBefore?: string,
+): boolean {
+  const el = composer.el as any;
+  const candidates = composer.kind === "textarea"
+    ? [el.value || ""]
+    : [composerText(composer), el.textContent || ""];
+  return candidates.some((actual) => insertedTextPresent(actual, inserted, undefined, existingBefore));
+}
+
 function selectionOf(el: any): { doc: Document; sel: Selection } | null {
   const doc: Document | null = el.ownerDocument;
   const sel: Selection | null = doc?.getSelection?.() ?? doc?.defaultView?.getSelection?.() ?? null;
@@ -288,11 +372,20 @@ function restoreSelection(el: any, snapshot: ComposerSelection | null): boolean 
   return Boolean(doc && typeof doc.execCommand === "function" && doc.execCommand("selectAll", false));
 }
 
-/** innerText 与 textContent 任一与预期一致即算写入生效（块级元素会让两者差换行） */
-function editableMatches(composer: Composer, expected: string): boolean {
+/**
+ * innerText 与 textContent 任一判定写入生效：
+ * 先严格宽松相等，再规范化包含判定（宿主规范化/重渲染 Markdown 后仍算成功）。
+ */
+function editableMatches(
+  composer: Composer,
+  expected: string,
+  inserted: string,
+  existingBefore: string,
+): boolean {
   const el = composer.el as any;
-  return sameComposerText(composerText(composer), expected) ||
-    sameComposerText(el.textContent || "", expected);
+  return [composerText(composer), el.textContent || ""].some((actual) =>
+    sameComposerText(actual, expected) ||
+    insertedTextPresent(actual, inserted, expected, existingBefore));
 }
 
 function dispatchInsertEvents(el: any, expected: string): void {
@@ -371,7 +464,8 @@ export function insertIntoComposer(
           el.setRangeText(text, 0, existing.length, "end");
         }
         dispatchInsertEvents(el, mode === "append" ? expected.slice(existing.length) : text);
-        if (sameComposerText(el.value || "", expected)) {
+        if (sameComposerText(el.value || "", expected) ||
+          insertedTextPresent(el.value || "", text, expected, existing)) {
           return { via: "setRangeText", ok: true, degraded: false };
         }
         // setRangeText 未生效（受控组件拦截等）：降级赋值
@@ -379,7 +473,12 @@ export function insertIntoComposer(
       assignTextareaValue(el, expected);
       try { el.setSelectionRange?.(expected.length, expected.length); } catch { /* 忽略 */ }
       dispatchInsertEvents(el, expected);
-      return { via: "assign", ok: sameComposerText(el.value || "", expected), degraded: true };
+      return {
+        via: "assign",
+        ok: sameComposerText(el.value || "", expected) ||
+          insertedTextPresent(el.value || "", text, expected, existing),
+        degraded: true,
+      };
     }
 
     const doc: Document | null = el.ownerDocument;
@@ -387,7 +486,7 @@ export function insertIntoComposer(
       const chunk = mode === "append" ? expected.slice(existing.length) : text;
       const positioned = mode === "append" ? moveSelectionToEnd(el) : restoreSelection(el, sel);
       if (positioned && doc.execCommand("insertText", false, chunk)) {
-        if (editableMatches(composer, expected)) {
+        if (editableMatches(composer, expected, text, existing)) {
           return { via: "execCommand", ok: true, degraded: false };
         }
         // execCommand 返回 true 却没改文本（焦点不在编辑器）：落到降级赋值
@@ -395,7 +494,7 @@ export function insertIntoComposer(
     }
     el.textContent = expected;
     dispatchInsertEvents(el, expected);
-    return { via: "assign", ok: editableMatches(composer, expected), degraded: true };
+    return { via: "assign", ok: editableMatches(composer, expected, text, existing), degraded: true };
   } catch {
     return { via: "none", ok: false, degraded: false };
   }

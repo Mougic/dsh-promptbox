@@ -4,22 +4,24 @@ import { bootstrapState, bootstrapUI, PLUGIN_VERSION } from "../core/bootstrap.t
 import type { Card, UIPrefs } from "../core/types.ts";
 import { KEYS, type Store } from "../core/store.ts";
 import { exportJson, exportMarkdown, mdFilename, parseJson, parseMarkdown, sanitizeTagColors } from "../core/transfer.ts";
-import { BACKUP_KEY, defaultBackupRecord, loadBackupRecord, mailBackupDue, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, saveUI, setDraftConflictPolicy, draftConflictActive, type MailAutoFrequency } from "../core/prefs.ts";
+import { BACKUP_KEY, clearMailAutoFailure, defaultBackupRecord, loadBackupRecord, markBackupReminded, needsBackupReminder, pushSearchHistory, recordExport, recordMailAutoFailure, saveUI, setDraftConflictPolicy, draftConflictActive, shouldAttemptMailAuto, type MailAutoFrequency } from "../core/prefs.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../core/backups.ts";
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
 import { POLISH_MAX_INPUT, POLISH_PATH, polishLocally, promptTemplate } from "../core/polish.ts";
 import {
-  MAIL_CONFIG_PATH, MAIL_HEALTH_PATH, MAIL_PATH, classifyRouteProbe, isEmail, maskEmail,
-  routeCandidates, routeStatusTone, type RouteProbeCategory, type SmtpSettings,
+  MAIL_CLIENT_ROUTE_TIMEOUT_MS, MAIL_CLIENT_SEND_TIMEOUT_MS, MAIL_CONFIG_PATH, MAIL_HEALTH_PATH,
+  MAIL_PATH, classifyMailSendFailure, classifyRouteProbe, isEmail, maskEmail,
+  routeCandidates, type MailFailureKind, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import {
-  cardPromptText, extractVariables, fillVariables, formatTime, loadVarMemory, resolveLocale,
-  saveVarMemory, shouldPromptVars,
+  applySystemMacros, cardTitle, fillVariables, formatTime, loadVarMemory, localizedCardPrompt,
+  promptableVariables, resolveLocale, saveVarMemory, type VariableSpec,
 } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
 import {
-  ENTRY_MARK, SAVE_MARK, composerIsEmpty, copyTextToClipboard, findComposer, findComposerGroup, findCopyButton,
+  ENTRY_MARK, SAVE_MARK, composerContainsInserted, composerIsEmpty, composerText, copyTextToClipboard,
+  findComposer, findComposerGroup, findCopyButton,
   insertIntoComposer, readMessageText, snapshotComposerSelection,
   type Composer, type ComposerSelection,
 } from "./dom.ts";
@@ -40,13 +42,24 @@ interface Mount {
   dispose(): void;
 }
 
-/** 一次本地路由请求尝试的诊断记录（绝不含授权码/请求体） */
+/** 一次本地路由请求尝试的诊断记录（绝不含授权码/请求体/邮箱） */
 interface MailAttempt {
+  at: string;
   path: string;
   status?: number;
   code?: string;
   errorName?: string;
-  errorMessage?: string;
+}
+
+/** 一次手动/自动发送尝试的结果（诊断用：时间、结果、status/code/错误名） */
+interface MailSendAttempt {
+  at: string;
+  test: boolean;
+  ok: boolean;
+  kind?: MailFailureKind;
+  status?: number;
+  code?: string;
+  errorName?: string;
 }
 
 export class App {
@@ -67,7 +80,10 @@ export class App {
   private panelSelection: ComposerSelection | null = null;
   /** 邮件路由诊断：最近的路径尝试（不含授权码），供「复制诊断」 */
   private mailAttempts: MailAttempt[] = [];
-  private mailLast: { status?: number; code?: string; category?: RouteProbeCategory } = {};
+  private mailSendAttempts: MailSendAttempt[] = [];
+  /** 探活类别只供诊断与打开弹窗时的初始状态，绝不参与发送结果判定 */
+  private mailProbeCategory: RouteProbeCategory | undefined;
+  private mailLast: { status?: number; code?: string } = {};
   /** 候选路径成功过的前缀（如 "/dsh"），之后优先用它 */
   private mailRoutePrefix = "";
 
@@ -242,6 +258,7 @@ export class App {
         onExport: (kind) => this.exportFlow(kind),
         onImport: () => this.importFlow(),
         onBackupView: () => this.openBackups(),
+        onSafeUpdate: () => this.openSafeUpdate(),
         onOpenPanel: () => this.openPanel(),
         onReload: () => this.rebuild(),
         onEdit: (card) => this.openEditor(card),
@@ -373,7 +390,6 @@ export class App {
       onBackupNow: () => this.backupNow(),
       onExportSnapshot: (id, kind) => this.exportSnapshot(id, kind),
       onDeleteSnapshot: (id) => { removeSnapshot(this.storage, id); },
-      onSafeUpdate: () => this.openSafeUpdate(),
       onClosed: () => this.panel?.view.render(),
     });
   }
@@ -486,6 +502,7 @@ export class App {
       onExportCards: (cards, kind) => this.exportCards(cards, kind),
       onImport: () => this.importFlow(),
       onBackupView: () => this.openBackups(),
+      onSafeUpdate: () => this.openSafeUpdate(),
       onReload: () => this.rebuild(),
       onEdit: (card) => this.openEditor(card),
       onInsertText: (card, text, mode) => this.insertText(card, text, { mode, skipVariables: true }),
@@ -542,14 +559,18 @@ export class App {
 
   // ---------- 填入输入框 ----------
   private async insertCard(card: Card, opts: { keepFocus?: boolean } = {}): Promise<boolean> {
-    const text = cardPromptText(card, this.store.state.cards) || card.title;
+    const text = localizedCardPrompt(card, this.locale, this.store.state.cards)
+      || cardTitle(card, this.locale, this.store.state.cards);
     return this.insertText(card, text, opts);
   }
 
   /**
-   * 填入文本：普通卡片含 {{变量}} 且允许手动填充时先弹窗；预览界面传
-   * skipVariables + 明确 mode，直接填入原文占位。写入失败时复制到剪贴板兜底，
-   * 并明确提示已复制请粘贴；返回是否已填入或已复制（预览据此决定是否关闭）。
+   * 填入文本：普通卡片含需填写变量且允许手动填充时先弹窗（默认值预填、
+   * 单选下拉、实时预览）；系统宏 {{$date}}/{{$time}} 自动填不弹窗，
+   * manualVars=false 时其余占位原样填入、宏仍自动填。
+   * 预览界面传 skipVariables + 明确 mode，直接填入原文占位（宏也不替换，
+   * 与预览所见一致）。写入校验用规范化包含判定，失败先延迟复检一次，
+   * 已在场报成功不复制，真失败才剪贴板兜底。
    */
   private async insertText(
     card: Card,
@@ -569,25 +590,49 @@ export class App {
       : snapshotComposerSelection(composer);
     let text = rawText;
     let varValues: Record<string, string> | null = null;
-    const vars = extractVariables(text);
-    if (!opts.skipVariables && vars.length && shouldPromptVars(card)) {
-      varValues = await this.askVariables(card, vars);
-      if (!varValues) return false;
-      text = fillVariables(text, varValues);
+    let varSpecs: VariableSpec[] = [];
+    if (!opts.skipVariables) {
+      varSpecs = promptableVariables(text);
+      if (varSpecs.length && card.manualVars !== false) {
+        varValues = await this.askVariables(card, text, varSpecs);
+        if (!varValues) return false;
+        text = fillVariables(text, varValues);
+      } else {
+        // 无需填写变量或 manualVars=false：只自动填系统宏，其余占位原样
+        text = applySystemMacros(text);
+      }
     }
-    // manualVars=false：变量原样填入，不弹窗
     const mode = opts.mode ?? (opts.keepFocus
       ? (composerIsEmpty(composer) ? "replace" : "append")
       : await this.decideInsertMode(composer));
     if (!mode) return false;
-    const result = insertIntoComposer(composer, text, mode, selection);
+    const existingBefore = composerText(composer);
+    let result = insertIntoComposer(composer, text, mode, selection);
+    if (!result.ok) {
+      // 延迟复检：宿主编辑器可能异步重渲染，稍等再读一次；
+      // 插入文本已在场（规范化判定）报成功，绝不复制兜底误报失败
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      const again = findComposer(this.doc) || composer;
+      if (composerContainsInserted(again, text, existingBefore)) {
+        result = { via: "recheck", ok: true, degraded: result.degraded };
+      }
+    }
     if (!result.ok) {
       const copied = await copyTextToClipboard(text, this.doc);
       this.notify(this.t(copied ? "toast.insertCopied" : "toast.insertFail"));
       if (copied && !opts.keepFocus) this.panel?.overlay.close();
       return copied;
     }
-    if (varValues) saveVarMemory(this.storage, card.id, varValues);
+    if (varValues) {
+      // 与默认值相同的值不记记忆，卡片默认值改了能跟随
+      const toRemember = { ...varValues };
+      for (const spec of varSpecs) {
+        if (spec.defaultValue !== undefined && toRemember[spec.name] === spec.defaultValue) {
+          delete toRemember[spec.name];
+        }
+      }
+      saveVarMemory(this.storage, card.id, toRemember);
+    }
     this.store.recordUsage(card.id);
     // 降级赋值（撤销栈路径未生效）如实提示，不假装一切正常
     this.notify(this.t(result.degraded ? "toast.insertDegraded" : "toast.inserted"));
@@ -609,8 +654,16 @@ export class App {
     return this.askDraftConflict();
   }
 
-  /** 变量填充弹窗：按卡片记忆预填，全部填完才能填入，取消/Esc 不填入也不计次 */
-  private askVariables(card: Card, vars: string[]): Promise<Record<string, string> | null> {
+  /**
+   * 变量填充弹窗：记忆值 > 默认值预填；单选变量用苹果下拉；
+   * 底部实时预览填好后的全文（系统宏已替换）。全部填完才能填入，
+   * 取消/Esc 不填入也不计次。
+   */
+  private askVariables(
+    card: Card,
+    fullText: string,
+    specs: VariableSpec[],
+  ): Promise<Record<string, string> | null> {
     const t = this.t;
     const remembered = loadVarMemory(this.storage, card.id);
     return new Promise((resolve) => {
@@ -619,14 +672,58 @@ export class App {
         label: t("var.title"),
         onClose: () => { if (!settled) resolve(null); },
       });
-      const inputs = vars.map((name) => {
-        const input = el("input", {
-          class: "pbx-input",
-          attrs: { type: "text", placeholder: name, "aria-label": name },
-        }) as HTMLInputElement;
-        if (remembered[name]) input.value = remembered[name];
-        return { name, input };
-      });
+      const preview = el("div", { class: "pbx-var-preview", attrs: { "aria-live": "polite" } });
+      interface Field { spec: VariableSpec; read: () => string; focus: () => void; node: HTMLElement }
+      const fields: Field[] = [];
+      const currentValues = (): Record<string, string> => {
+        const values: Record<string, string> = {};
+        for (const field of fields) values[field.spec.name] = field.read();
+        return values;
+      };
+      const syncPreview = () => {
+        preview.textContent = fillVariables(fullText, currentValues());
+      };
+      for (const spec of specs) {
+        if (spec.kind === "choice" && spec.options?.length) {
+          const initial = spec.options.includes(remembered[spec.name])
+            ? remembered[spec.name]
+            : spec.options[0];
+          const select = appleSelect({
+            label: spec.name,
+            options: spec.options.map((option) => ({ value: option, label: option })),
+            value: initial,
+            onChange: syncPreview,
+          });
+          fields.push({
+            spec,
+            read: () => select.value,
+            focus: () => select.root.focus(),
+            node: el("div", { class: "pbx-var-field" }, [
+              el("label", { class: "pbx-label", text: spec.name }),
+              select.root,
+            ]),
+          });
+        } else {
+          const input = el("input", {
+            class: "pbx-input",
+            attrs: { type: "text", placeholder: spec.name, "aria-label": spec.name },
+          }) as HTMLInputElement;
+          input.value = remembered[spec.name] || spec.defaultValue || "";
+          input.addEventListener("input", syncPreview);
+          input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+          });
+          fields.push({
+            spec,
+            read: () => input.value,
+            focus: () => input.focus(),
+            node: el("div", { class: "pbx-var-field" }, [
+              el("label", { class: "pbx-label", text: spec.name }),
+              input,
+            ]),
+          });
+        }
+      }
       const error = el("div", { class: "pbx-error" });
       const finish = (value: Record<string, string> | null) => {
         settled = true;
@@ -635,21 +732,17 @@ export class App {
       };
       const submit = () => {
         const values: Record<string, string> = {};
-        for (const { name, input } of inputs) {
-          if (!input.value.trim()) {
+        for (const field of fields) {
+          const value = field.read();
+          if (!value.trim()) {
             error.textContent = t("var.required");
-            input.focus();
+            field.focus();
             return;
           }
-          values[name] = input.value;
+          values[field.spec.name] = value;
         }
         finish(values);
       };
-      for (const { input } of inputs) {
-        input.addEventListener("keydown", (ev) => {
-          if (ev.key === "Enter") { ev.preventDefault(); submit(); }
-        });
-      }
       const head = dialogHead(t("var.title"), t("edit.close"), () => finish(null));
       // 标题旁加变量帮助按钮（插在关闭钮之前）
       try {
@@ -657,14 +750,16 @@ export class App {
       } catch {
         head.append(variableHelpButton(t));
       }
+      syncPreview();
       overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
         head,
         el("div", { class: "pbx-dialog-body" }, [
           el("p", { class: "pbx-sub", text: t("var.hint") }),
-          ...inputs.map(({ name, input }) => el("div", { class: "pbx-var-field" }, [
-            el("label", { class: "pbx-label", text: name }),
-            input,
-          ])),
+          ...fields.map((field) => field.node),
+          el("div", { class: "pbx-var-field" }, [
+            el("label", { class: "pbx-label", text: t("var.preview") }),
+            preview,
+          ]),
           error,
         ]),
         el("div", { class: "pbx-dialog-foot" }, [
@@ -672,7 +767,7 @@ export class App {
           el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("var.fill"), on: { click: submit } }),
         ]),
       ]));
-      setTimeout(() => inputs[0]?.input.focus(), 0);
+      setTimeout(() => fields[0]?.focus(), 0);
     });
   }
 
@@ -716,7 +811,7 @@ export class App {
 
   private openEditor(card: Card | null): void {
     // 编辑正文与列表/填入同源：收藏副本正文为空时回退源卡，避免编辑页空白
-    const resolved = card ? { ...card, prompt: cardPromptText(card, this.store.state.cards) } : null;
+    const resolved = card ? { ...card, prompt: localizedCardPrompt(card, this.locale, this.store.state.cards) } : null;
     openEditorDialog(
       {
         t: this.t,
@@ -763,12 +858,12 @@ export class App {
   private async polish(text: string): Promise<{ text: string; via: string } | null> {
     const input = text.slice(0, POLISH_MAX_INPUT);
     // 正文为空：直接填标准模板骨架，不走 AI、不报错
-    if (!input.trim()) return { text: promptTemplate(""), via: "template" };
+    if (!input.trim()) return { text: promptTemplate("", this.locale), via: "template" };
     try {
       const res = await fetch(POLISH_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: input }),
+        body: JSON.stringify({ text: input, locale: this.locale }),
       });
       if (res.ok) {
         const data = await res.json();
@@ -779,7 +874,7 @@ export class App {
     } catch {
       /* host 路由不可用（未注册/非 web profile）：走本地降级 */
     }
-    return polishLocally(input);
+    return polishLocally(input, this.locale);
   }
 
   /** 新版本提示：读 GitHub latest release 的 tag，比当前版本新就点亮头部入口 */
@@ -847,48 +942,59 @@ export class App {
   /**
    * 本地邮件路由请求：绝对路径失败（fetch 抛错或 404）时按页面子路径前缀
    * 拼候选路径重试一次（宿主子路径部署）。每次尝试记入诊断（不含授权码/请求体）。
+   * 客户端超时用 AbortController：超时抛 TimeoutError 且不再换候选路径重试
+   * （宿主已在处理/挂起时重试只会雪上加霜），界面按 timeout 分类提示。
    */
-  private async mailFetch(path: string, init?: RequestInit): Promise<Response> {
+  private async mailFetch(
+    path: string,
+    init?: RequestInit,
+    timeoutMs: number = MAIL_CLIENT_ROUTE_TIMEOUT_MS,
+  ): Promise<Response> {
     const candidates = this.mailRoutePrefix
       ? [...new Set([`${this.mailRoutePrefix}${path}`, path])]
       : routeCandidates(path, typeof location === "undefined" ? "/" : location.pathname);
     let lastError: unknown = null;
     for (let i = 0; i < candidates.length; i++) {
       const candidate = candidates[i];
+      const controller = new AbortController();
+      let timedOut = false;
+      const timer = window.setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
       try {
-        const res = await fetch(candidate, init);
-        this.noteMailAttempt({ path: candidate, status: res.status });
+        const res = await fetch(candidate, { ...init, signal: controller.signal });
+        this.noteMailAttempt({ at: new Date().toISOString(), path: candidate, status: res.status });
         if (res.ok && candidate !== path) {
           this.mailRoutePrefix = candidate.slice(0, candidate.length - path.length);
         }
         if (res.status === 404 && i < candidates.length - 1) continue;
-        this.mailLast = {
-          ...this.mailLast,
-          status: res.status,
-          category: res.ok
-            ? "ok"
-            : res.status === 404
-              ? "not-registered"
-              : res.status === 403
-                ? "guard-blocked"
-                : this.mailLast.category,
-        };
+        this.mailLast = { ...this.mailLast, status: res.status };
         return res;
       } catch (error: any) {
-        lastError = error;
+        const failure = timedOut
+          ? Object.assign(new Error("MAIL_CLIENT_TIMEOUT"), { name: "TimeoutError" })
+          : error;
+        lastError = failure;
         this.noteMailAttempt({
+          at: new Date().toISOString(),
           path: candidate,
-          errorName: error?.name ? String(error.name) : "Error",
-          errorMessage: error?.message ? String(error.message).slice(0, 200) : "",
+          errorName: failure?.name ? String(failure.name) : "Error",
         });
+        if (timedOut) break;
+      } finally {
+        window.clearTimeout(timer);
       }
     }
-    this.mailLast = { ...this.mailLast, category: "unreachable" };
     throw lastError instanceof Error ? lastError : new Error("MAIL_ROUTE_UNREACHABLE");
   }
 
   private noteMailAttempt(attempt: MailAttempt): void {
     this.mailAttempts = [...this.mailAttempts, attempt].slice(-20);
+  }
+
+  private noteMailSendAttempt(attempt: MailSendAttempt): void {
+    this.mailSendAttempts = [...this.mailSendAttempts, attempt].slice(-20);
   }
 
   /** 给最近一次尝试补上 host 返回的固定错误 code（诊断用） */
@@ -899,7 +1005,7 @@ export class App {
     if (last) last.code = code;
   }
 
-  /** 探活：区分路径不可达 / 路由未注册 / guard 拦截 / 邮件组件未装 */
+  /** 探活：区分路径不可达 / 路由未注册 / guard 拦截 / 邮件组件未装（结果只作初始状态与诊断） */
   private async probeMailRoute(): Promise<RouteProbeCategory> {
     try {
       const res = await this.mailFetch(MAIL_HEALTH_PATH);
@@ -910,10 +1016,11 @@ export class App {
         status: res.status,
         mailAvailable: data?.mailAvailable,
       });
-      this.mailLast = { ...this.mailLast, status: res.status, category };
+      this.mailProbeCategory = category;
+      this.mailLast = { ...this.mailLast, status: res.status };
       return category;
     } catch {
-      this.mailLast = { ...this.mailLast, category: "unreachable" };
+      this.mailProbeCategory = "unreachable";
       return "unreachable";
     }
   }
@@ -922,6 +1029,8 @@ export class App {
   private openMailDialog(): void {
     const t = this.t;
     this.mailAttempts = [];
+    this.mailSendAttempts = [];
+    this.mailProbeCategory = undefined;
     this.mailLast = {};
     const overlay = openOverlay({ label: t("mail.title"), onClose: () => this.panel?.view.render() });
 
@@ -933,16 +1042,19 @@ export class App {
     const secureToggle = appleToggle({ label: t("mail.secure"), checked: true });
     const rememberToggle = appleToggle({ label: t("mail.remember"), checked: false });
     const useSavedToggle = appleToggle({ label: t("mail.useSaved"), checked: false });
-    const status = el("div", { class: "pbx-mail-status", attrs: { role: "status", "aria-live": "polite" } });
-    const routeStatus = el("p", { class: "pbx-mail-status is-info", attrs: { role: "status", "aria-live": "polite" }, text: t("mail.routeChecking") });
-    // 状态分色：成功绿、失败红、进行中蓝/中性；发送结果必须在弹窗内明确可见，不静默
+    // 状态只留一处：探活、发送中、成功、失败共用同一行，分色区分
+    // （成功绿、失败红、进行中蓝），不再顶部绿字+底部红字重复
+    const status = el("div", {
+      class: "pbx-mail-status is-info",
+      attrs: { role: "status", "aria-live": "polite" },
+      text: t("mail.routeChecking"),
+    });
     const setStatus = (text: string, tone: "success" | "error" | "info" | "" = "") => {
       status.textContent = text;
       status.className = `pbx-mail-status${tone ? ` is-${tone}` : ""}`;
     };
-    const setRouteStatus = (category: RouteProbeCategory) => {
-      routeStatus.textContent = routeCategoryMessage(t, category);
-      routeStatus.className = `pbx-mail-status is-${routeStatusTone(category)}`;
+    const setProbeStatus = (category: RouteProbeCategory) => {
+      setStatus(routeCategoryMessage(t, category), category === "ok" ? "success" : "error");
     };
     const portHint = el("p", { class: "pbx-sub", attrs: { role: "status" } });
     const sendBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("mail.send") });
@@ -956,9 +1068,9 @@ export class App {
 
     // 常见服务商预设：只填服务器信息，授权码始终由用户输入
     const presets = [
-      { value: "qq", label: "QQ 邮箱", host: "smtp.qq.com", port: "465", secure: true },
-      { value: "163", label: "163 邮箱", host: "smtp.163.com", port: "465", secure: true },
-      { value: "126", label: "126 邮箱", host: "smtp.126.com", port: "465", secure: true },
+      { value: "qq", label: t("mail.presetQq"), host: "smtp.qq.com", port: "465", secure: true },
+      { value: "163", label: t("mail.preset163"), host: "smtp.163.com", port: "465", secure: true },
+      { value: "126", label: t("mail.preset126"), host: "smtp.126.com", port: "465", secure: true },
       { value: "gmail", label: "Gmail", host: "smtp.gmail.com", port: "587", secure: false },
       { value: "outlook", label: "Outlook", host: "smtp.office365.com", port: "587", secure: false },
       { value: "custom", label: t("mail.presetCustom"), host: "", port: "", secure: true },
@@ -1011,9 +1123,11 @@ export class App {
         try { this.storage.setItem(BACKUP_KEY, JSON.stringify(rec)); } catch { /* 忽略 */ }
       },
     });
-    const autoLast = el("p", { class: "pbx-sub", text: rec0.lastMailBackupAt
-      ? t("mail.autoLast", { time: formatTime(rec0.lastMailBackupAt, this.locale) })
-      : t("mail.autoNever") });
+    const autoLast = el("p", { class: "pbx-sub", text: rec0.mailAutoFailAt
+      ? t("mail.autoFailedAt", { time: formatTime(rec0.mailAutoFailAt, this.locale) })
+      : rec0.lastMailBackupAt
+        ? t("mail.autoLast", { time: formatTime(rec0.lastMailBackupAt, this.locale) })
+        : t("mail.autoNever") });
 
     const savedBox = el("div", { class: "pbx-field" }, [useSavedToggle.root, savedHint]);
     const manualBox = el("div", {}, [
@@ -1043,7 +1157,7 @@ export class App {
     // 路由不通时发送按钮仍可点，错误信息按类别明确给出，不笼统让用户重启。
     void (async () => {
       const category = await this.probeMailRoute();
-      setRouteStatus(category);
+      setProbeStatus(category);
       try {
         const res = await this.mailFetch(MAIL_CONFIG_PATH);
         if (!res.ok) {
@@ -1052,8 +1166,8 @@ export class App {
         }
         // 健康接口 404 但配置接口通：旧版宿主没有健康接口，路由其实是通的
         if (category === "not-registered") {
-          this.mailLast = { ...this.mailLast, category: "ok" };
-          setRouteStatus("ok");
+          this.mailProbeCategory = "ok";
+          setProbeStatus("ok");
         }
         const data = await res.json();
         if (!data || data.configured !== true) return;
@@ -1068,7 +1182,7 @@ export class App {
         if (data.to) toInput.value = String(data.to);
         useSavedToggle.setChecked(true);
       } catch {
-        /* 配置接口不可用：保留手动填写，探活状态行已说明类别 */
+        /* 配置接口不可用：保留手动填写，状态行已说明探活类别 */
       } finally {
         syncMode();
       }
@@ -1109,12 +1223,10 @@ export class App {
         // 勾选「记住」：发送/验证前先保存，保存失败明确提示且不继续
         // （修自动备份永远无配置：以前发送成功才存，路由不通时永远存不上）
         if (!useSaved && smtp && rememberToggle.checked) {
-          const ok = await this.saveMailConfig(to, smtp);
-          if (!ok) {
-            setStatus(this.mailLast.category && this.mailLast.category !== "ok"
-              ? routeCategoryMessage(t, this.mailLast.category)
-              : t("mail.saveFailed"), "error");
-            if (this.mailLast.category) setRouteStatus(this.mailLast.category);
+          const savedResult = await this.saveMailConfig(to, smtp);
+          if (!savedResult.ok) {
+            // 保存失败按本次保存尝试的真实原因分类，绝不借用探活结果
+            setStatus(mailFailureMessage(t, savedResult.kind) || t("mail.saveFailed"), "error");
             return;
           }
           saved = {
@@ -1126,16 +1238,12 @@ export class App {
         }
         const result = await this.sendMailBackup(to, smtp, useSaved, test);
         if (!result.ok) {
-          // 失败明确红色提示：404/403 是路由问题，其余按 SMTP 分类（认证/连接/TLS/拒收）
-          const category = classifyRouteProbe({ threw: false, status: result.status });
-          setStatus(result.status === 404 || result.status === 403
-            ? routeCategoryMessage(t, category)
-            : mailErrorMessage(t, result.status, result.code), "error");
-          if (result.status === 404 || result.status === 403) setRouteStatus(category);
+          // 失败红字 + 本次尝试的真实分类（HTTP status/code），可复制诊断
+          setStatus(mailFailureMessage(t, result.kind, result.status, result.code), "error");
           return;
         }
-        setRouteStatus("ok");
         if (test) {
+          this.clearMailAutoFailureState();
           setStatus(t("mail.verified"), "success");
           return;
         }
@@ -1143,15 +1251,20 @@ export class App {
         rec = recordExport(this.storage, rec, "md");
         rec = recordExport(this.storage, rec, "json");
         rec.lastMailBackupAt = Date.now();
+        rec = clearMailAutoFailure(rec); // 手动发送成功清除自动失败退避
         try { this.storage.setItem(BACKUP_KEY, JSON.stringify(rec)); } catch { /* 忽略 */ }
         // 成功明确绿色提示并保留弹窗，用户确认后自行关闭，不静默消失
         setStatus(t("mail.sent", { to }), "success");
         this.notify(t("mail.sent", { to }));
-      } catch {
-        // fetch 抛错 = 路径不可达，与 SMTP 配置无关，红色分类提示并可复制诊断
-        const category = this.mailLast.category || "unreachable";
-        setStatus(routeCategoryMessage(t, category), "error");
-        setRouteStatus(category);
+      } catch (error: any) {
+        // fetch 抛错按真实原因分类：超时=timeout，其余=路径不可达；
+        // 绝不能用探活 category 拼文案（探活 ok 时曾拼出红字「通道正常」）
+        const kind = classifyMailSendFailure({ threw: true, errorName: error?.name });
+        this.noteMailSendAttempt({
+          at: new Date().toISOString(), test, ok: false, kind,
+          errorName: error?.name ? String(error.name) : "Error",
+        });
+        setStatus(mailFailureMessage(t, kind), "error");
       } finally {
         setBusy(false);
       }
@@ -1160,16 +1273,19 @@ export class App {
     sendBtn.addEventListener("click", () => void runSend(false));
     testBtn.addEventListener("click", () => void runSend(true));
 
-    // 复制诊断：类别、尝试路径、HTTP 状态/code、错误名、端口/SSL/预设；
-    // 不含授权码，邮箱打码
+    // 复制诊断：探活类别、发送尝试结果（时间/结果/status/code/错误名）、
+    // 路由尝试、端口/SSL/预设；不含授权码，邮箱打码
     copyDiagBtn.addEventListener("click", async () => {
       const diag = {
         title: t("mail.diagTitle"),
         version: PLUGIN_VERSION_STRING,
         at: new Date().toISOString(),
-        category: this.mailLast.category || "unknown",
+        category: this.mailProbeCategory || "unknown",
+        probeCategory: this.mailProbeCategory || "unknown",
         lastStatus: this.mailLast.status ?? null,
         lastCode: this.mailLast.code ?? null,
+        sendAttempts: this.mailSendAttempts,
+        lastSend: this.mailSendAttempts[this.mailSendAttempts.length - 1] || null,
         attempts: this.mailAttempts,
         pagePath: typeof location === "undefined" ? "" : location.pathname,
         routePrefix: this.mailRoutePrefix || null,
@@ -1196,7 +1312,6 @@ export class App {
       dialogHead(t("mail.title"), t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body" }, [
         el("p", { class: "pbx-sub", text: t("mail.hint") }),
-        routeStatus,
         field(t("mail.to"), toInput),
         savedBox,
         manualBox,
@@ -1220,7 +1335,7 @@ export class App {
     smtp: SmtpSettings | undefined,
     useSaved: boolean,
     verifyOnly: boolean,
-  ): Promise<{ ok: boolean; status: number; code?: string }> {
+  ): Promise<{ ok: boolean; status: number; code?: string; kind?: MailFailureKind }> {
     const t = this.t;
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     const content = this.snapshotContent();
@@ -1242,61 +1357,97 @@ export class App {
         useSaved,
         verifyOnly,
       }),
-    });
-    if (res.ok) return { ok: true, status: res.status };
+    }, MAIL_CLIENT_SEND_TIMEOUT_MS);
+    if (res.ok) {
+      this.noteMailSendAttempt({ at: new Date().toISOString(), test: verifyOnly, ok: true, status: res.status });
+      return { ok: true, status: res.status };
+    }
     const data = await res.json().catch(() => null);
     this.noteMailCode(data?.code);
-    return { ok: false, status: res.status, code: data?.code };
+    const kind = classifyMailSendFailure({ status: res.status, code: data?.code });
+    this.noteMailSendAttempt({
+      at: new Date().toISOString(), test: verifyOnly, ok: false,
+      kind, status: res.status, code: data?.code,
+    });
+    return { ok: false, status: res.status, code: data?.code, kind };
+  }
+
+  /** 手动验证/发送成功后清除自动备份失败退避状态 */
+  private clearMailAutoFailureState(): void {
+    const rec = loadBackupRecord(this.storage);
+    const next = clearMailAutoFailure(rec);
+    if (next === rec) return;
+    try { this.storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
   }
 
   private mailAutoChecking = false;
-  private mailAutoWarned = false;
 
-  /** 自动邮件备份：到期且已保存发件设置时在启动/开面板时补发；失败提示并下次重试 */
+  /**
+   * 自动邮件备份：到期且已保存发件设置时在启动/开面板时补发。
+   * 失败退避：记录失败时间与原因，当天只提示一次、不再重试，次日再试；
+   * 自动或手动发送成功清除失败状态。失败不刷屏。
+   */
   private async checkMailAutoBackup(): Promise<void> {
     if (this.mailAutoChecking) return;
     const rec = loadBackupRecord(this.storage);
-    const freq = (rec.mailAutoFrequency || "off") as MailAutoFrequency;
-    if (!mailBackupDue(freq, rec.lastMailBackupAt || 0, Date.now())) return;
+    if (!shouldAttemptMailAuto(rec, Date.now())) return;
     this.mailAutoChecking = true;
+    const fail = (reason: string, message: string) => {
+      const next = recordMailAutoFailure(loadBackupRecord(this.storage), reason);
+      try { this.storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
+      this.notify(message);
+    };
     try {
       const res = await this.mailFetch(MAIL_CONFIG_PATH);
       const data = res.ok ? await res.json().catch(() => null) : null;
       if (!data || data.configured !== true || !data.to) {
-        if (!this.mailAutoWarned) {
-          this.mailAutoWarned = true;
-          this.notify(this.t("mail.autoNoConfig"));
+        if (!res.ok) {
+          const code = (await res.json().catch(() => null))?.code;
+          fail(classifyMailSendFailure({ status: res.status, code }), this.t("mail.autoFailed"));
+        } else {
+          fail("no-saved-config", this.t("mail.autoNoConfig"));
         }
         return;
       }
       const result = await this.sendMailBackup(String(data.to), undefined, true, false);
       if (!result.ok) {
-        this.notify(this.t("mail.autoFailed"));
+        fail(result.kind || result.code || "send-failed", this.t("mail.autoFailed"));
         return;
       }
-      const next = loadBackupRecord(this.storage);
+      let next = loadBackupRecord(this.storage);
       next.lastMailBackupAt = Date.now();
+      next = clearMailAutoFailure(next);
       try { this.storage.setItem(BACKUP_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
       this.notify(this.t("mail.autoSent"));
-    } catch {
-      this.notify(this.t("mail.autoFailed"));
+    } catch (error: any) {
+      const kind = classifyMailSendFailure({ threw: true, errorName: error?.name });
+      this.noteMailSendAttempt({
+        at: new Date().toISOString(), test: false, ok: false, kind,
+        errorName: error?.name ? String(error.name) : "Error",
+      });
+      fail(kind, this.t("mail.autoFailed"));
     } finally {
       this.mailAutoChecking = false;
     }
   }
 
-  /** 把发件设置交给宿主保存（授权码不落浏览器存储）；失败原因记入诊断 */
-  private async saveMailConfig(to: string, smtp: SmtpSettings): Promise<boolean> {
+  /** 把发件设置交给宿主保存（授权码不落浏览器存储）；失败按本次尝试真实分类 */
+  private async saveMailConfig(
+    to: string,
+    smtp: SmtpSettings,
+  ): Promise<{ ok: boolean; status?: number; code?: string; kind?: MailFailureKind }> {
     try {
       const res = await this.mailFetch(MAIL_CONFIG_PATH, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ to, smtp }),
       });
-      if (!res.ok) this.noteMailCode((await res.json().catch(() => null))?.code);
-      return res.ok;
-    } catch {
-      return false;
+      if (res.ok) return { ok: true, status: res.status };
+      const code = (await res.json().catch(() => null))?.code;
+      this.noteMailCode(code);
+      return { ok: false, status: res.status, code, kind: classifyMailSendFailure({ status: res.status, code }) };
+    } catch (error: any) {
+      return { ok: false, kind: classifyMailSendFailure({ threw: true, errorName: error?.name }) };
     }
   }
 
@@ -1406,14 +1557,32 @@ export function routeCategoryMessage(t: Translate, category: RouteProbeCategory)
 
 /** 把 host 返回的固定错误码翻译成可读提示 */
 export function mailErrorMessage(t: Translate, status: number, code?: string): string {
-  if (code === "MAIL_UNAVAILABLE") return t("mail.unavailable");
-  if (code === "NO_SAVED_CONFIG") return t("mail.noSaved");
-  if (code === "MAIL_AUTH_FAILED") return t("mail.errAuth");
-  if (code === "MAIL_CONNECT_FAILED") return t("mail.errConnect");
-  if (code === "MAIL_TLS_FAILED") return t("mail.errTls");
-  if (code === "MAIL_REJECTED") return t("mail.errRejected");
-  if (code === "BAD_TLS_COMBO") return t("mail.errTlsCombo");
-  if (code === "BODY_TOO_LARGE") return t("mail.tooLarge");
-  if (status === 400) return t("mail.badSmtp");
-  return t("mail.failed");
+  return mailFailureMessage(t, classifyMailSendFailure({ status, code }), status, code);
+}
+
+/**
+ * 发送/保存失败类别 → 界面文案。只看本次尝试的 kind/status/code，
+ * 与探活结果无关：探活正常时发送抛错显示「路径不可达/超时」，永不显示「通道正常」。
+ */
+export function mailFailureMessage(
+  t: Translate,
+  kind?: MailFailureKind,
+  status?: number,
+  code?: string,
+): string {
+  switch (kind) {
+    case "unreachable": return t("mail.routeUnreachable");
+    case "timeout": return t("mail.errTimeout");
+    case "not-registered": return t("mail.routeNotRegistered");
+    case "guard-blocked": return t("mail.routeGuardBlocked");
+    case "mail-unavailable": return t("mail.routeMailUnavailable");
+    case "auth": return t("mail.errAuth");
+    case "connect": return t("mail.errConnect");
+    case "tls": return code === "BAD_TLS_COMBO" ? t("mail.errTlsCombo") : t("mail.errTls");
+    case "rejected": return t("mail.errRejected");
+    case "no-saved-config": return t("mail.noSaved");
+    case "too-large": return t("mail.tooLarge");
+    case "bad-request": return t("mail.badSmtp");
+    default: return status ? `${t("mail.failed")} (HTTP ${status})` : t("mail.failed");
+  }
 }

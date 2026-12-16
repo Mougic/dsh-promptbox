@@ -28,12 +28,30 @@ export const PROMPT_TEMPLATE_LINES = [
  * 把任意文本套进标准提示词模板：原文放进 {{输入内容}} 一行之后，其余字段留空待补。
  * 纯本地、确定性强，AI 不可用时也能得到同一份结构。
  */
-export function promptTemplate(text: string): string {
+export const PROMPT_TEMPLATE_LINES_EN = [
+  "{{Role}}:",
+  "{{Background / context}}:",
+  "{{Task goal}}:",
+  "{{Input}}:",
+  "{{Constraints}}:",
+  "  - Length:",
+  "  - Tone / style:",
+  "  - Must avoid:",
+  "{{Output format}}:",
+  "{{Acceptance criteria}}:",
+  "{{Reference example}} (optional)",
+];
+
+export type PolishLocale = "zh" | "en";
+
+export function promptTemplate(text: string, locale: PolishLocale = "zh"): string {
   const body = String(text ?? "").trim();
+  const template = locale === "en" ? PROMPT_TEMPLATE_LINES_EN : PROMPT_TEMPLATE_LINES;
+  const inputLine = locale === "en" ? "{{Input}}:" : "{{输入内容}}：";
   const lines: string[] = [];
-  for (const line of PROMPT_TEMPLATE_LINES) {
+  for (const line of template) {
     lines.push(line);
-    if (line === "{{输入内容}}：" && body) lines.push(body);
+    if (line === inputLine && body) lines.push(body);
   }
   return lines.join("\n");
 }
@@ -42,7 +60,21 @@ export function promptTemplate(text: string): string {
  * 格式化指令。目标：把用户手写内容整理成标准提示词模板，而不是回答问题。
  * 约束写进指令而不是后处理，避免二次改写引入语义漂移。
  */
-export function buildPolishInstruction(input: string): string {
+export function buildPolishInstruction(input: string, locale: PolishLocale = "zh"): string {
+  if (locale === "en") {
+    return [
+      "You are a prompt formatting assistant. Rewrite the user's text into the standard prompt template below; do not answer the question itself.",
+      "Output exactly these fields in this order, keeping the field names unchanged:",
+      ...PROMPT_TEMPLATE_LINES_EN,
+      "Rules:",
+      "1. Preserve the original meaning and every requirement; do not add or drop requirements;",
+      "2. Keep {{}} placeholders as they are; rewrite placeholders written with 【】 into {{}} form; leave unknown fields blank, never invent;",
+      "3. Put the user's original text under {{Input}}; summarize {{Task goal}} in one sentence;",
+      "4. Output only the rewritten prompt, with no explanation or preamble.",
+      "Text to rewrite:",
+      input,
+    ].join("\n");
+  }
   return [
     "你是提示词格式化助手。把下面用户提供的内容整理成标准提示词模板，不要回答问题。",
     "必须严格按以下字段与顺序输出，字段名原样保留：",
@@ -73,8 +105,8 @@ export function extractText(r: unknown): string | null {
  * 本地降级（宿主 AI 不可用时）：直接套用标准模板，原文进 {{输入内容}}。
  * 不经网络，永远可用，且与 AI 版本输出同一份骨架。
  */
-export function polishLocally(text: string): { text: string; via: "local" } {
+export function polishLocally(text: string, locale: PolishLocale = "zh"): { text: string; via: "local" } {
   const input = String(text ?? "").trim();
   // 正文为空不是失败：直接给标准模板骨架，让用户在编辑框里逐项填写。
-  return { text: promptTemplate(input), via: "local" };
+  return { text: promptTemplate(input, locale), via: "local" };
 }

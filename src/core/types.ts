@@ -72,6 +72,10 @@ export interface BackupRecord {
   mailAutoFrequency: MailAutoFrequency;
   /** 上次邮件备份发送时间戳，0=从未发送 */
   lastMailBackupAt: number;
+  /** 自动邮件备份最近一次失败时间戳，0=无失败（退避判定用） */
+  mailAutoFailAt?: number;
+  /** 自动邮件备份最近一次失败原因（固定 kind/code，不含邮箱与授权码） */
+  mailAutoFailReason?: string;
 }
 
 export interface UIPrefs {

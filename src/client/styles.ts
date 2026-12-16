@@ -654,6 +654,41 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-mail-status.is-error { color: var(--pbx-danger); font-weight: 500; }
 .pbx-mail-status.is-info { color: var(--pbx-accent); }
 
+/* ---------- 设置页：苹果分组列表（语言/数据/关于） ---------- */
+.pbx-settings-body { gap: 18px; }
+.pbx-settings-group { display: flex; flex-direction: column; gap: 6px; }
+.pbx-settings-group-title {
+  font-size: var(--pbx-fs-xs); font-weight: 500; color: var(--pbx-muted);
+  padding: 0 4px; letter-spacing: 0.02em;
+}
+.pbx-settings-card {
+  border-radius: var(--pbx-r-card); background: var(--pbx-surface);
+  overflow: hidden;
+}
+.pbx-settings-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  min-height: 44px; padding: 6px 14px; border: 0; background: transparent;
+  cursor: pointer; text-align: left; font-size: var(--pbx-fs-sm);
+  transition: background 100ms var(--pbx-ease);
+}
+.pbx-settings-row + .pbx-settings-row { box-shadow: inset 0 0.5px 0 var(--pbx-hairline-soft); }
+.pbx-settings-row:hover { background: var(--pbx-surface-2); }
+.pbx-settings-row:active { background: var(--pbx-surface-3); }
+.pbx-settings-row:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
+.pbx-settings-row svg { width: 14px; height: 14px; color: var(--pbx-accent); flex: 0 0 auto; }
+.pbx-settings-row-value { color: var(--pbx-muted); font-variant-numeric: tabular-nums; }
+.pbx-settings-row[aria-checked="true"] .pbx-settings-row-label { font-weight: 600; }
+
+/* ---------- 备份查看简化 / 变量实时预览 ---------- */
+.pbx-backup-status { margin: 0; }
+.pbx-backup-date { font-size: var(--pbx-fs-sm); font-variant-numeric: tabular-nums; }
+.pbx-backup-item .pbx-icon-btn { color: var(--pbx-faint); }
+.pbx-var-preview {
+  padding: 10px 12px; border-radius: var(--pbx-r-card); background: var(--pbx-surface);
+  font-size: var(--pbx-fs-sm); line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  max-height: 180px; overflow: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-promptbox-root] *, [data-promptbox-root] *::before, [data-promptbox-root] *::after {
     animation: none !important; transition: none !important;

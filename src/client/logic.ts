@@ -42,6 +42,68 @@ export function cardPromptText(card: Card, cards: Card[] = []): string {
   return card.prompt || "";
 }
 
+// ---------- 预置内容本地化（自定义内容不翻译） ----------
+export type CardLocale = "zh" | "en";
+
+/**
+ * 是否带官方英文对应内容：预置卡本体或其快捷收藏副本。
+ * 用户自建/复制/另存的卡没有 presetId/sourceCardId，永不翻译；
+ * 在中文界面编辑预置卡会清掉英文字段（见编辑弹窗），之后按自定义内容显示。
+ */
+export function hasLocalizedContent(card: Card): boolean {
+  return Boolean(card && (card.presetId || card.sourceCardId));
+}
+
+function sourceCard(card: Card, cards: Card[]): Card | undefined {
+  return card?.sourceCardId ? cards.find((c) => c.id === card.sourceCardId) : undefined;
+}
+
+/** 卡片标题：英文界面且有官方英文标题时用英文，否则原标题（收藏副本回退源卡） */
+export function cardTitle(card: Card, locale: CardLocale, cards: Card[] = []): string {
+  if (!card) return "";
+  if (locale === "en" && hasLocalizedContent(card)) {
+    const en = String(card.titleEn || sourceCard(card, cards)?.titleEn || "").trim();
+    if (en) return en;
+  }
+  return card.title || sourceCard(card, cards)?.title || "";
+}
+
+/** 卡片正文（本地化）：英文界面且有官方英文正文时用英文，否则 cardPromptText 口径 */
+export function localizedCardPrompt(card: Card, locale: CardLocale, cards: Card[] = []): string {
+  if (!card) return "";
+  if (locale === "en" && hasLocalizedContent(card)) {
+    const en = String(card.promptEn || "").trim() ? card.promptEn : sourceCard(card, cards)?.promptEn;
+    if (en && String(en).trim()) return en;
+  }
+  return cardPromptText(card, cards);
+}
+
+/** 预置徽标（本地化）：英文界面用 badgesEn（与 badges 一一对应），否则原徽标 */
+export function cardBadges(card: Card, locale: CardLocale): string[] {
+  if (locale === "en" && hasLocalizedContent(card) && card.badgesEn?.length) return [...card.badgesEn];
+  return [...(card.badges || [])];
+}
+
+/**
+ * 标签（本地化）：预置卡有 tagsEn 时用英文；系统自动加的分类名标签
+ * （新建卡时写入 tags）在英文界面映射为英文分类名；用户自加标签原样。
+ */
+export function cardTags(card: Card, locale: CardLocale, categories: Category[] = []): string[] {
+  if (locale === "en" && hasLocalizedContent(card) && card.tagsEn?.length) return [...card.tagsEn];
+  const tags = [...(card.tags || [])];
+  if (locale !== "en" || !categories.length) return tags;
+  return tags.map((tag) => {
+    const cat = categories.find((c) => c.name === tag && c.nameEn);
+    return cat ? (cat.nameEn as string) : tag;
+  });
+}
+
+/** 分类名（本地化）：有 nameEn 的内置/预置分类跟随语言，用户分类原样 */
+export function categoryName(cat: Category, locale: CardLocale): string {
+  if (!cat) return "";
+  return locale === "en" && cat.nameEn ? cat.nameEn : cat.name;
+}
+
 /**
  * 快捷区排序：固定卡最前，其余使用频率降序。
  * 收藏副本的固定/频率按源卡判定（副本自身固定也算固定，频率取源卡与副本较大者，
@@ -83,27 +145,122 @@ export function resolvePreviewSaveMode(dirty: boolean, selected: PreviewSaveMode
 }
 
 // ---------- 模板变量 {{变量}} ----------
+// 语法（旧 {{变量}} 完全兼容）：
+//   {{变量}}                    普通变量，弹窗填写
+//   {{变量=默认值}}             带默认值，弹窗预填（默认值可含 = 与 |）
+//   {{变量=[选项1|选项2]}}      单选，弹窗下拉（默认选第一项）
+//   {{$date}} / {{$time}}      系统宏，自动填当前日期/时间，永不弹窗
 const VARIABLE_RE = /\{\{([^{}]*)\}\}/g;
 
-/** 提取 {{变量}} 占位符：变量名 trim、去重保序、空名忽略，支持中文变量名 */
-export function extractVariables(prompt: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
+export interface VariableSpec {
+  name: string;
+  kind: "text" | "choice" | "macro";
+  /** text 变量的默认值（{{变量=默认}}） */
+  defaultValue?: string;
+  /** choice 变量的选项（{{变量=[a|b]}}），至少一项 */
+  options?: string[];
+  /** macro 变量的宏名 */
+  macro?: "date" | "time";
+}
+
+/** 解析单个占位符内部文本；空名返回 null */
+function parseVariableRaw(raw: string): VariableSpec | null {
+  const text = String(raw || "").trim();
+  if (!text) return null;
+  if (text === "$date" || text === "$time") {
+    return { name: text, kind: "macro", macro: text === "$date" ? "date" : "time" };
+  }
+  const eq = text.indexOf("=");
+  if (eq > 0) {
+    const name = text.slice(0, eq).trim();
+    const rest = text.slice(eq + 1).trim();
+    if (!name) return null;
+    if (rest.startsWith("[") && rest.endsWith("]")) {
+      const options = rest.slice(1, -1).split("|").map((s) => s.trim()).filter(Boolean);
+      if (options.length) return { name, kind: "choice", options };
+      // 选项为空：退回普通变量，避免生成无选项下拉
+      return { name, kind: "text" };
+    }
+    return { name, kind: "text", defaultValue: rest };
+  }
+  return { name: text, kind: "text" };
+}
+
+/**
+ * 解析正文全部变量（含系统宏）：按变量名去重保序。
+ * 同名多次出现时合并：任一处带默认值/选项则采用（首个非空定义优先），
+ * 保证 {{变量}} 与 {{变量=默认}} 混写时弹窗仍有预填。
+ */
+export function parseVariables(prompt: string): VariableSpec[] {
+  const out: VariableSpec[] = [];
+  const byName = new Map<string, VariableSpec>();
   for (const m of String(prompt || "").matchAll(VARIABLE_RE)) {
-    const name = m[1].trim();
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push(name);
+    const spec = parseVariableRaw(m[1]);
+    if (!spec) continue;
+    const prev = byName.get(spec.name);
+    if (!prev) {
+      byName.set(spec.name, spec);
+      out.push(spec);
+      continue;
+    }
+    if (prev.kind === "text" && !prev.defaultValue && spec.defaultValue) prev.defaultValue = spec.defaultValue;
+    if (prev.kind === "text" && spec.kind === "choice") {
+      prev.kind = "choice";
+      prev.options = spec.options;
+      delete prev.defaultValue;
+    }
   }
   return out;
 }
 
-/** 替换所有 {{变量}}（含 {{ 变量 }} 空格写法）；未提供值的占位符保留原样 */
-export function fillVariables(prompt: string, values: Record<string, string>): string {
+/** 需要用户填写的变量（不含系统宏） */
+export function promptableVariables(prompt: string): VariableSpec[] {
+  return parseVariables(prompt).filter((v) => v.kind !== "macro");
+}
+
+/** 提取需填写的变量名：trim、去重保序、空名与系统宏忽略，支持中文变量名 */
+export function extractVariables(prompt: string): string[] {
+  return promptableVariables(prompt).map((v) => v.name);
+}
+
+/** 系统宏取值：$date=YYYY-MM-DD，$time=HH:mm（本地时间，24 小时制） */
+export function macroValue(macro: "date" | "time", now: Date = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  return macro === "date"
+    ? `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`
+    : `${p(now.getHours())}:${p(now.getMinutes())}`;
+}
+
+/** 只替换系统宏，其余占位符原样保留（手动填写关闭时也生效） */
+export function applySystemMacros(prompt: string, now: Date = new Date()): string {
   return String(prompt || "").replace(VARIABLE_RE, (whole, raw: string) => {
-    const name = raw.trim();
-    if (!name) return whole;
-    return Object.prototype.hasOwnProperty.call(values, name) ? String(values[name] ?? "") : whole;
+    const spec = parseVariableRaw(raw);
+    return spec?.kind === "macro" && spec.macro ? macroValue(spec.macro, now) : whole;
+  });
+}
+
+/**
+ * 替换所有变量（含 {{ 变量 }} 空格写法）：
+ * 系统宏自动填；已提供值用提供值（空串照常替换）；
+ * 未提供时带默认值用默认值、单选用第一项；普通变量未提供保留原样。
+ */
+export function fillVariables(
+  prompt: string,
+  values: Record<string, string>,
+  now: Date = new Date(),
+): string {
+  const specs = new Map(parseVariables(prompt).map((v) => [v.name, v]));
+  return String(prompt || "").replace(VARIABLE_RE, (whole, raw: string) => {
+    const spec = parseVariableRaw(raw);
+    if (!spec) return whole;
+    if (spec.kind === "macro" && spec.macro) return macroValue(spec.macro, now);
+    if (Object.prototype.hasOwnProperty.call(values, spec.name)) {
+      return String(values[spec.name] ?? "");
+    }
+    const merged = specs.get(spec.name) || spec;
+    if (merged.kind === "choice" && merged.options?.length) return merged.options[0];
+    if (merged.defaultValue !== undefined) return merged.defaultValue;
+    return whole;
   });
 }
 
@@ -156,12 +313,12 @@ export function visibleCards(state: State, view: View, sort: SortMode = "usage")
     if (wantedTags.length && !wantedTags.every((t) => (c.tags || []).includes(t))) return false;
     if (view.badge && !(c.badges || []).some((b) => cleanTagLabel(b) === view.badge)) return false;
     if (!kw.length) return true;
-    return kw.every(
-      (k) =>
-        c.title.toLowerCase().includes(k) ||
-        cardPromptText(c, state.cards).toLowerCase().includes(k) ||
-        (c.tags || []).some((t) => t.toLowerCase().includes(k)),
-    );
+    // 双语搜索：中英标题/正文/标签/徽标都可命中，任一语言界面都能搜到预置卡
+    const haystack = [
+      c.title, c.titleEn || "", cardPromptText(c, state.cards), c.promptEn || "",
+      ...(c.tags || []), ...(c.tagsEn || []), ...(c.badges || []), ...(c.badgesEn || []),
+    ].join("\n").toLowerCase();
+    return kw.every((k) => haystack.includes(k));
   });
   return sortCards(filtered, sort);
 }
@@ -253,9 +410,17 @@ export function resolveLocale(pref: UIPrefs["locale"], docLang?: string, navLang
 export function formatTime(ts: number, locale: "zh" | "en"): string {
   if (!ts) return "—";
   const d = new Date(ts);
+  if (locale === "en") {
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+      }).format(d);
+    } catch {
+      /* Intl 不可用时落到数字格式 */
+    }
+  }
   const p = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  return locale === "zh" ? stamp : stamp;
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 // ---------- 三级标签索引：分类（一级）→ 预置小类 badge（二级）→ 用户 tag（三级） ----------
@@ -273,11 +438,11 @@ export interface TagGroup {
   tags: string[];
 }
 
-export function tagTaxonomy(state: State): TagGroup[] {
+export function tagTaxonomy(state: State, locale: CardLocale = "zh"): TagGroup[] {
   const groups = new Map<string, TagGroup>();
   for (const cat of railCategories(state)) {
     if (cat.builtin === "all") continue;
-    groups.set(cat.id, { categoryId: cat.id, label: cat.name, badges: [], tags: [] });
+    groups.set(cat.id, { categoryId: cat.id, label: categoryName(cat, locale), badges: [], tags: [] });
   }
   const seenBadge = new Set<string>();
   const seenTag = new Set<string>();
@@ -323,7 +488,8 @@ export function markdownBlocks(text: string): MdBlock[] {
 // ---------- 变量手动填写 / Token 估算 / 变量值记忆（2.9） ----------
 /**
  * 是否在选中卡片时弹出变量填写：
- * manualVars=false 永不弹；true / undefined（自动判定）时正文有 {{变量}} 才弹。
+ * manualVars=false 永不弹；true / undefined（自动判定）时正文有需填写变量才弹。
+ * 只有系统宏 {{$date}}/{{$time}} 时不弹窗（自动填）。
  */
 export function shouldPromptVars(card: { manualVars?: boolean; prompt: string }): boolean {
   if (!card || card.manualVars === false) return false;

@@ -83,6 +83,8 @@ export function defaultBackupRecord() {
     exports: [], // ≤ 12 条
     mailAutoFrequency: "off", // 邮件自动备份频率，默认关闭
     lastMailBackupAt: 0, // 上次邮件备份发送时间，0=从未发送
+    mailAutoFailAt: 0, // 自动邮件备份最近失败时间，0=无失败
+    mailAutoFailReason: "", // 自动邮件备份最近失败原因（固定 kind/code）
   };
 }
 
@@ -102,6 +104,36 @@ export function mailBackupDue(freq: MailAutoFrequency, lastSentAt: number, now: 
   if (!interval) return false; // off 或未知频率
   if (!lastSentAt || lastSentAt <= 0 || !Number.isFinite(lastSentAt)) return true;
   return now - lastSentAt >= interval;
+}
+
+/**
+ * 自动邮件备份失败退避（纯函数）：失败当天不再重试、也不再重复提示，
+ * 次日（本地自然日）才允许再试。失败时间/原因落备份记录，跨重启有效。
+ */
+export function mailAutoBackoffActive(rec, now: number): boolean {
+  const failAt = Number(rec?.mailAutoFailAt || 0);
+  if (!failAt || !Number.isFinite(failAt) || !Number.isFinite(now)) return false;
+  const a = new Date(failAt);
+  const b = new Date(now);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+/** 是否应尝试自动邮件备份：到期且不在失败退避当天 */
+export function shouldAttemptMailAuto(rec, now: number): boolean {
+  const freq = (rec?.mailAutoFrequency || "off") as MailAutoFrequency;
+  if (!mailBackupDue(freq, rec?.lastMailBackupAt || 0, now)) return false;
+  return !mailAutoBackoffActive(rec, now);
+}
+
+/** 记录自动备份失败（返回新记录，调用方持久化）；reason 只放固定 kind/code */
+export function recordMailAutoFailure(rec, reason: string, now = Date.now()) {
+  return { ...rec, mailAutoFailAt: now, mailAutoFailReason: String(reason || "send-failed").slice(0, 64) };
+}
+
+/** 清除自动备份失败状态（自动或手动发送成功后调用） */
+export function clearMailAutoFailure(rec) {
+  if (!rec?.mailAutoFailAt && !rec?.mailAutoFailReason) return rec;
+  return { ...rec, mailAutoFailAt: 0, mailAutoFailReason: "" };
 }
 
 export function recordExport(storage, rec, type, now = Date.now()) {

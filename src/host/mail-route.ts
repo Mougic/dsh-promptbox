@@ -7,8 +7,8 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
-  MAIL_CONFIG_PATH, MAIL_HEALTH_PATH, MAIL_MAX_BODY, MAIL_PATH, classifyMailError,
-  validateMailConfig, validateMailPayload, type MailConfig,
+  MAIL_CONFIG_PATH, MAIL_HEALTH_PATH, MAIL_HOST_TIMEOUT_MS, MAIL_MAX_BODY, MAIL_PATH,
+  classifyMailError, validateMailConfig, validateMailPayload, type MailConfig,
 } from "../core/mail.ts";
 import { guardRequest, readJsonBody, sendBodyError, sendJson } from "./http-guard.ts";
 import { resolveService } from "./polish-route.ts";
@@ -68,64 +68,89 @@ export function mailAvailable(): boolean {
 
 // ---------- 发件 ----------
 
+/** 给 verify/sendMail 加总超时：超时抛固定 code，调用方回 JSON 分类，绝不挂死/断连 */
+export function withMailTimeout<T>(work: Promise<T>, ms: number = MAIL_HOST_TIMEOUT_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      const err: any = new Error("MAIL_TIMEOUT");
+      err.code = "MAIL_TIMEOUT";
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([work, timeout]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
 export function createMailHandler() {
   return async (req: IncomingMessage, res: ServerResponse) => {
-    const guard = guardRequest(req, "POST", MAIL_MAX_BODY);
-    if (guard) return sendJson(res, guard.status, { code: guard.code });
-
-    let raw: any;
     try {
-      raw = await readJsonBody(req, MAIL_MAX_BODY);
-    } catch (error: any) {
-      return sendBodyError(res, error);
-    }
-
-    const checked = validateMailPayload(raw);
-    if (!checked.ok) return sendJson(res, 400, { code: checked.code });
-
-    const payload = checked.value;
-    let smtp = payload.smtp;
-    if (payload.useSaved) {
-      const saved = await readConfig();
-      if (!saved) return sendJson(res, 409, { code: "NO_SAVED_CONFIG" });
-      smtp = saved.smtp;
-    }
-    if (!smtp) return sendJson(res, 400, { code: "BAD_SMTP" });
-
-    const nodemailer = loadNodemailer();
-    if (!nodemailer) return sendJson(res, 501, { code: "MAIL_UNAVAILABLE" });
-
-    let transport: any;
-    try {
-      transport = nodemailer.createTransport({
-        host: smtp.host,
-        port: smtp.port,
-        secure: smtp.secure,
-        auth: { user: smtp.user, pass: smtp.pass },
-        connectionTimeout: 15000,
-        greetingTimeout: 15000,
-        socketTimeout: 30000,
-      });
-      // 发送测试先 verify：只验连接/登录，不发信
-      if (payload.verifyOnly) {
-        await transport.verify();
-        return sendJson(res, 200, { ok: true, verified: true });
-      }
-      await transport.sendMail({
-        from: smtp.user,
-        to: payload.to,
-        subject: payload.subject,
-        text: payload.text,
-        attachments: payload.attachments.map((file) => ({ filename: file.filename, content: file.content, encoding: "base64" })),
-      });
-      return sendJson(res, 200, { ok: true });
-    } catch (error) {
-      // 只回固定分类 code，绝不回传授权码或原始错误全文
-      return sendJson(res, 502, { code: classifyMailError(error) });
-    } finally {
-      try { transport?.close?.(); } catch { /* 关闭失败不影响响应 */ }
+      return await handleMail(req, res);
+    } catch {
+      // 任何未预期异常都回 JSON 分类，不让连接挂死或被宿主直接断开
+      return sendJson(res, 500, { code: "SEND_FAILED" });
     }
   };
+}
+
+async function handleMail(req: IncomingMessage, res: ServerResponse) {
+  const guard = guardRequest(req, "POST", MAIL_MAX_BODY);
+  if (guard) return sendJson(res, guard.status, { code: guard.code });
+
+  let raw: any;
+  try {
+    raw = await readJsonBody(req, MAIL_MAX_BODY);
+  } catch (error: any) {
+    return sendBodyError(res, error);
+  }
+
+  const checked = validateMailPayload(raw);
+  if (!checked.ok) return sendJson(res, 400, { code: checked.code });
+
+  const payload = checked.value;
+  let smtp = payload.smtp;
+  if (payload.useSaved) {
+    const saved = await readConfig();
+    if (!saved) return sendJson(res, 409, { code: "NO_SAVED_CONFIG" });
+    smtp = saved.smtp;
+  }
+  if (!smtp) return sendJson(res, 400, { code: "BAD_SMTP" });
+
+  const nodemailer = loadNodemailer();
+  if (!nodemailer) return sendJson(res, 501, { code: "MAIL_UNAVAILABLE" });
+
+  let transport: any;
+  try {
+    transport = nodemailer.createTransport({
+      host: smtp.host,
+      port: smtp.port,
+      secure: smtp.secure,
+      auth: { user: smtp.user, pass: smtp.pass },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 30000,
+    });
+    // 发送测试先 verify：只验连接/登录，不发信。verify/sendMail 都套总超时：
+    // SMTP 服务器不回话时也要在 MAIL_HOST_TIMEOUT_MS 内回 JSON 分类。
+    if (payload.verifyOnly) {
+      await withMailTimeout(transport.verify());
+      return sendJson(res, 200, { ok: true, verified: true });
+    }
+    await withMailTimeout(transport.sendMail({
+      from: smtp.user,
+      to: payload.to,
+      subject: payload.subject,
+      text: payload.text,
+      attachments: payload.attachments.map((file) => ({ filename: file.filename, content: file.content, encoding: "base64" })),
+    }));
+    return sendJson(res, 200, { ok: true });
+  } catch (error) {
+    // 只回固定分类 code，绝不回传授权码或原始错误全文
+    return sendJson(res, 502, { code: classifyMailError(error) });
+  } finally {
+    try { transport?.close?.(); } catch { /* 关闭失败不影响响应 */ }
+  }
 }
 
 // ---------- 配置 ----------

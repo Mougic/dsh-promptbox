@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // promptbox.mjs — PromptBox skill CLI（无第三方依赖）
-// 数据：data/presets.json（v3.0.0 预置 35 张，只读）+ data/custom-cards.json（自定义卡，读写）
+// 数据：data/presets.json（预置 35 张，只读）+ data/custom-cards.json（自定义卡，读写）
+// 变量语法与插件 v3.1.0 一致：{{变量}} / {{变量=默认}} / {{变量=[选项1|选项2]}} / {{$date}} / {{$time}}
 import { readFileSync, writeFileSync, existsSync} from "node:fs";
 import { dirname, join} from "node:path";
 import { fileURLToPath} from "node:url";
@@ -28,10 +29,57 @@ const cards = allCards();
 return cards.find(c => c.id === key) || cards.find(c => c.title === key)
 || cards.find(c => c.title.includes(key)) || null;
 }
+// 变量解析与插件 logic.ts parseVariables 同口径：去重保序，同名合并默认/选项，宏不算需填变量
+export function parseVars(text) {
+const out = [], byName = new Map(), re = /\{\{([^{}]*)\}\}/g; let m;
+while ((m = re.exec(text || ""))) {
+const raw = m[1].trim(); if (!raw) continue;
+let spec;
+if (raw === "$date" || raw === "$time") spec = { name: raw, kind: "macro", macro: raw.slice(1) };
+else {
+const eq = raw.indexOf("=");
+if (eq > 0) {
+const name = raw.slice(0, eq).trim(), rest = raw.slice(eq + 1).trim();
+if (!name) continue;
+if (rest.startsWith("[") && rest.endsWith("]")) {
+const options = rest.slice(1, -1).split("|").map(x => x.trim()).filter(Boolean);
+spec = options.length ? { name, kind: "choice", options } : { name, kind: "text" };
+} else spec = { name, kind: "text", defaultValue: rest };
+} else spec = { name: raw, kind: "text" };
+}
+const prev = byName.get(spec.name);
+if (!prev) { byName.set(spec.name, spec); out.push(spec); continue; }
+if (prev.kind === "text" && !prev.defaultValue && spec.defaultValue) prev.defaultValue = spec.defaultValue;
+if (prev.kind === "text" && spec.kind === "choice") { prev.kind = "choice"; prev.options = spec.options; delete prev.defaultValue; }
+}
+return out;
+}
 export function extractVars(text) {
-const seen = [], re = /\{\{\s*([^{}]+?)\s*\}\}/g; let m;
-while ((m = re.exec(text || ""))) { const v = m[1].trim(); if (v &&!seen.includes(v)) seen.push(v);}
-return seen;
+return parseVars(text).filter(v => v.kind !== "macro").map(v => v.name);
+}
+function macroValue(macro, now = new Date()) {
+const p = n => String(n).padStart(2, "0");
+return macro === "date" ? `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}` : `${p(now.getHours())}:${p(now.getMinutes())}`;
+}
+export function fillText(text, values) {
+const specs = new Map(parseVars(text).map(v => [v.name, v]));
+return String(text || "").replace(/\{\{([^{}]*)\}\}/g, (whole, raw0) => {
+const raw = raw0.trim();
+if (raw === "$date" || raw === "$time") return macroValue(raw.slice(1));
+const eq = raw.indexOf("=");
+const name = (eq > 0 ? raw.slice(0, eq) : raw).trim();
+if (!name) return whole;
+if (Object.prototype.hasOwnProperty.call(values, name)) return String(values[name] ?? "");
+const spec = specs.get(name);
+if (spec?.kind === "choice" && spec.options?.length) return spec.options[0];
+if (spec?.defaultValue !== undefined) return spec.defaultValue;
+return whole;
+});
+}
+function describeVar(v) {
+if (v.kind === "choice") return `{{${v.name}=[${v.options.join("|")}]}}（单选，默认 ${v.options[0]}）`;
+if (v.defaultValue !== undefined) return `{{${v.name}=${v.defaultValue}}}（默认 ${v.defaultValue}）`;
+return `{{${v.name}}}`;
 }
 function fail(msg) { console.error("错误：" + msg); process.exit(1);}
 function parseOpts(args) {
@@ -77,22 +125,20 @@ const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" 
 console.log(`# ${c.title}${c.titleEn? " / " + c.titleEn: ""}`);
 console.log(`分类：${catName(c.categoryId)}｜来源：${c.source === "preset"? "预置": "自定义"}｜标签：${(c.tags || []).join("、") || "无"}`);
 console.log(`\n${opts.lang === "en" && c.promptEn? c.promptEn: c.prompt}`);
-const vars = extractVars(c.prompt);
-if (vars.length) console.log(`\n变量：${vars.map(v => "{{" + v + "}}").join(" ")}`);
+const vars = parseVars(c.prompt).filter(v => v.kind !== "macro");
+if (vars.length) console.log(`\n变量：${vars.map(describeVar).join(" ")}`);
 break;
 }
 case "vars": {
 const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
-const vars = extractVars(c.prompt);
-console.log(vars.length? vars.map(v => "{{" + v + "}}").join("\n"): "（无变量）");
+const vars = parseVars(c.prompt).filter(v => v.kind !== "macro");
+console.log(vars.length? vars.map(describeVar).join("\n"): "（无变量）");
 break;
 }
 case "fill": {
 const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
-let text = opts.lang === "en" && c.promptEn? c.promptEn: c.prompt;
-for (const v of extractVars(text)) {
-if (opts[v]!== undefined) text = text.split("{{" + v + "}}").join(opts[v]);
-}
+const rawText = opts.lang === "en" && c.promptEn? c.promptEn: c.prompt;
+const text = fillText(rawText, opts);
 console.log(text);
 const left = extractVars(text);
 if (left.length) console.error(`\n[未填变量，保留占位：${left.map(v => "{{" + v + "}}").join(" ")}]`);
@@ -252,7 +298,7 @@ list 按分类列全部卡片
 search <关键词> 搜标题/标签/正文
 show <标题或id> [--lang=en] 看卡片全文
 vars <标题或id> 列 {{变量}}
-fill <标题或id> --变量=值... 输出填好的提示词（未填保留占位）
+fill <标题或id> --变量=值... 输出填好的提示词（默认值/单选首项/{{$date}} {{$time}} 宏自动填，未填普通变量保留占位）
 add --title= --prompt= [--category=] [--tags=a,b] 新增自定义卡
 edit <标题或id> --title=/--prompt=/--tags= 改自定义卡
 remove <标题或id> 删自定义卡
