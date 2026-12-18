@@ -16,7 +16,7 @@ Open your prompt library right beside the composer: browse by category, search, 
 
 ```bash
 # From Git (prebuilt artifacts are committed; no build approval needed)
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.3.1
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.4.0
 
 # Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Safe update
 
 1. Open PromptBox, go to **Settings → Data → Back up and update**.
-2. Enter the target version tag (for example `v3.3.1`) and choose **Back up and continue**.
+2. Enter the target version tag (for example `v3.4.0`) and choose **Back up and continue**.
 3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
 4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 
@@ -120,6 +120,27 @@ It is also published standalone at
 [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser) (MIT),
 kept at the same version as this repo: `browser-extension/` here is the development
 source, mirrored to the standalone repo by the sync script on each release.
+
+## Card sync (v3.4)
+
+The DSH plugin and the browser extension can automatically sync **card content**
+(prompt text, titles, categories/tags, favorites, variable definitions).
+**No settings are synced** (UI, language, mail config, site toggles, entry position,
+shortcuts, sort preferences, and recent usage stay per-device).
+**Your data stays yours — sync needs no server of ours.**
+
+- **Local direct connection (primary)**: the DSH plugin serves a sync endpoint on
+  `127.0.0.1`. In DSH Settings → Card sync, generate a pairing code, then enter it in
+  the extension Settings → Card sync (the pairing token stays on your device and keeps
+  other web pages out). Edits then reconcile automatically (DSH every minute, the
+  extension when its panel opens); while DSH is closed the extension uses its local
+  cache and merges on reconnect. Conflicts resolve per card by update time; deletions
+  leave tombstones so cards never resurrect.
+- **GitHub private backup (secondary, off by default)**: enable it in Settings and
+  provide your private repo and token; cards sync to `cards.json` in that repo, one
+  commit per sync, fully revertible. The token stays on your device and never enters
+  the synced data; scope it to that one repo. Use it to restore on another machine.
+- Sync status is visible in Settings: 🟢 synced / 🟡 pending / 🔴 failed (with staged reason).
 
 ## Known limitations
 

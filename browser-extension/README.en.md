@@ -10,7 +10,7 @@ Browser extension edition of PromptBox: Manifest V3 for Chrome / Edge / Firefox.
 It injects a draggable "💡 提示词" (Prompt) entry on AI chat pages (drag to place it anywhere; it snaps to the nearest edge and remembers its position);
 clicking it opens a panel (categories / search / tags / quick favorites / preview /
 variable filling / create & edit) and inserts the selected card into the composer.
-Data interoperates with the DSH plugin and promptbox-skill via import/export files;
+Cards can auto-sync with the DSH plugin (v3.4 local direct connection + optional GitHub private backup); promptbox-skill interoperates via import/export files;
 there is no automatic sync.
 
 ## Manual installation (current distribution)
@@ -85,7 +85,9 @@ remembered locally (extension storage, never exported).
   Settings prompts for that domain only, and removing the site revokes it. Unlike tools
   that pre-request `*://*/*`, this extension never asks for blanket all-sites access.
 - No `tabs`, `cookies`, `activeTab` or any other permission.
-  No remote code, no network requests, no telemetry. Upgrading to a version
+  `http://127.0.0.1/*` / `http://localhost/*` reach your local DSH for card sync
+  (pairing required); `https://api.github.com/*` is used only if you enable the
+  GitHub private backup. No remote code, no telemetry. Upgrading to a version
   with a new permission may ask you to re-confirm in the browser.
 
 ## Data & interoperability
@@ -137,7 +139,7 @@ remembered locally (extension storage, never exported).
   Chrome/Edge builds are not in the stores; manual loading shows developer-mode UI.
 - The popup panel's primary action is copy (no composer in a popup);
   use the in-page entry for direct insertion.
-- No automatic sync with the DSH plugin / skill; use import/export files.
+- **Card sync (v3.4)**: Settings → Card sync. Cards only (text/titles/categories/tags/favorites/variables), never settings. Local direct connection first (pair with a code from DSH Settings; reconciles when the panel opens, local cache while DSH is closed, last-writer-wins per card, tombstones prevent resurrection); GitHub private backup second (off by default; syncs `cards.json` to your private repo, one commit per sync; token stays on this device). Your data stays yours — sync needs no server of ours.
 - Differences from the DSH plugin (host-only, cannot move): SMTP mail backup
   needs the DSH host — the extension uses export downloads + local snapshots;
   AI prompt formatting needs the host model — the extension uses the local

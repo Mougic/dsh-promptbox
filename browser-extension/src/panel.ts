@@ -23,6 +23,8 @@ import {
   type VarMemoryStorage,
 } from "../../src/client/logic.ts";
 import { loadUI, saveUI } from "../../src/core/prefs.ts";
+import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor } from "../../src/core/sync-prefs.ts";
+import { exchangePairCode, runExtLocalSync, runGithubSync } from "../../src/core/sync-client.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../../src/core/backups.ts";
 import { parseBookmarksHtml, planBookmarkImport } from "../../src/core/bookmarks.ts";
 import { polishLocally } from "../../src/core/polish.ts";
@@ -435,6 +437,32 @@ export function createPanel(
   let sheet: Sheet = { kind: "list" };
   // v3.3 扩展偏好（入口形态/点击外部/站点开关/自定义站点），旧 UI 设置不迁移丢失
   let extPrefs: ExtPrefs = loadExtPrefs(prefsStorage);
+  // v3.4 卡片同步本机偏好（配对令牌/GitHub Token 只存本机，不进同步快照）
+  const syncPrefs = ensureDeviceId(prefsStorage, loadSyncPrefs(prefsStorage), "ext");
+  let syncRunning = false;
+  const runSyncRound = async (manual: boolean): Promise<void> => {
+    if (syncRunning) return;
+    syncRunning = true;
+    const messages: string[] = [];
+    try {
+      if (syncPrefs.pairToken) {
+        const r = await runExtLocalSync({ store, storage: prefsStorage, prefs: syncPrefs });
+        messages.push(r.message);
+      }
+      if (syncPrefs.githubEnabled) {
+        const r = await runGithubSync({ store, storage: prefsStorage, prefs: syncPrefs });
+        messages.push(r.message);
+      }
+    } finally {
+      syncRunning = false;
+    }
+    if (manual) toast(messages.join("；") || "尚未配对，先在 DSH 设置里生成配对码", !syncPrefs.pairToken && !syncPrefs.githubEnabled);
+    render();
+  };
+  // 打开面板时自动对账一轮（DSH 未开则记状态点，本地缓存照常可用，不弹窗）
+  if (syncPrefs.pairToken || syncPrefs.githubEnabled) {
+    window.setTimeout(() => { void runSyncRound(false); }, 800);
+  }
   const persistExtPrefs = () => saveExtPrefs(prefsStorage, extPrefs);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -943,6 +971,16 @@ export function createPanel(
         customSites: extPrefs.customSites,
         currentHost: host.currentHost,
         prefillCustomHost: host.prefillCustomHost,
+        sync: {
+          color: syncStatusColor(syncPrefs),
+          message: syncPrefs.lastMessage || (syncPrefs.pairToken ? "已配对，等待同步" : "尚未配对"),
+          paired: Boolean(syncPrefs.pairToken),
+          dshBaseUrl: syncPrefs.dshBaseUrl,
+          githubEnabled: syncPrefs.githubEnabled,
+          githubOwner: syncPrefs.githubOwner,
+          githubRepo: syncPrefs.githubRepo,
+          hasGithubToken: Boolean(syncPrefs.githubToken),
+        },
       });
       return;
     }
@@ -1314,6 +1352,47 @@ export function createPanel(
         sheet = { kind: "settings" };
         render();
         break;
+      case "sync-pair": {
+        const base = (shadow.querySelector("#pb-sync-base") as HTMLInputElement)?.value.trim();
+        const code = (shadow.querySelector("#pb-sync-code") as HTMLInputElement)?.value.trim();
+        if (base) syncPrefs.dshBaseUrl = base.replace(/\/+$/, "");
+        if (!code) { toast("先在 DSH 设置里生成配对码，再填到这里", true); break; }
+        void (async () => {
+          try {
+            syncPrefs.pairToken = await exchangePairCode({ prefs: syncPrefs, code });
+            syncPrefs.localEnabled = true;
+            saveSyncPrefs(prefsStorage, syncPrefs);
+            toast("配对成功，正在同步…");
+            await runSyncRound(true);
+          } catch (e: any) {
+            toast(`配对失败：${String(e?.message || "UNKNOWN")}（确认 DSH 已打开且地址正确）`, true);
+          }
+        })();
+        break;
+      }
+      case "sync-now":
+        void runSyncRound(true);
+        break;
+      case "sync-github-toggle": {
+        syncPrefs.githubOwner = (shadow.querySelector("#pb-sync-gh-owner") as HTMLInputElement)?.value.trim() || syncPrefs.githubOwner;
+        syncPrefs.githubRepo = (shadow.querySelector("#pb-sync-gh-repo") as HTMLInputElement)?.value.trim() || syncPrefs.githubRepo;
+        const ghToken = (shadow.querySelector("#pb-sync-gh-token") as HTMLInputElement)?.value.trim();
+        if (ghToken) syncPrefs.githubToken = ghToken;
+        syncPrefs.githubEnabled = !syncPrefs.githubEnabled;
+        saveSyncPrefs(prefsStorage, syncPrefs);
+        render();
+        break;
+      }
+      case "sync-github-save": {
+        syncPrefs.githubOwner = (shadow.querySelector("#pb-sync-gh-owner") as HTMLInputElement)?.value.trim() || "";
+        syncPrefs.githubRepo = (shadow.querySelector("#pb-sync-gh-repo") as HTMLInputElement)?.value.trim() || "";
+        const ghToken2 = (shadow.querySelector("#pb-sync-gh-token") as HTMLInputElement)?.value.trim();
+        if (ghToken2) syncPrefs.githubToken = ghToken2;
+        syncPrefs.githubEnabled = true;
+        saveSyncPrefs(prefsStorage, syncPrefs);
+        void runSyncRound(true);
+        break;
+      }
       case "set-locale": {
         const next = target.dataset.locale === "en" ? "en" : "zh";
         locale = next;
@@ -1687,7 +1766,7 @@ export function createPanel(
         const mailto = buildMailto({
           cardCount: store.state.cards.filter((c: any) => !c.deletedAt).length,
           categoryCount: store.state.categories.length,
-          version: "3.3.1",
+          version: "3.4.0",
           locale,
         });
         window.location.href = mailto;

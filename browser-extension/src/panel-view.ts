@@ -43,7 +43,7 @@ export const RELEASES_URL = "https://github.com/Mougic/dsh-promptbox/releases";
 export const STANDALONE_REPO_URL = "https://github.com/Mougic/promptbox-browser";
 export const ORIGINAL_REPO_URL = "https://github.com/Mougic/dsh-promptbox";
 /** 关于页展示版本（与本轮面板功能对应；manifest/package 版本由发版流程统一升） */
-export const PANEL_VERSION = "3.3.1";
+export const PANEL_VERSION = "3.4.0";
 
 // ---------- SVG 线性图标（替 emoji/文字，currentColor 跟随主题） ----------
 const ICON_PATHS: Record<string, string> = {
@@ -626,6 +626,17 @@ export interface SettingsOpts extends ViewOpts {
   currentHost?: string;
   /** 自定义域名输入框预填（授权页跳转带入） */
   prefillCustomHost?: string;
+  /** 卡片同步（v3.4）：状态点/说明/配对状态/GitHub 备份配置（令牌不回显明文到 value 之外） */
+  sync?: {
+    color: "green" | "yellow" | "red" | "gray";
+    message: string;
+    paired: boolean;
+    dshBaseUrl: string;
+    githubEnabled: boolean;
+    githubOwner: string;
+    githubRepo: string;
+    hasGithubToken: boolean;
+  };
 }
 
 /**
@@ -720,6 +731,31 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
     <div class="pb-setting-actions">
       <button class="pb-btn danger" data-action="clear-user-cards">${escapeHtml(t("clearUserCards"))}</button>
       <button class="pb-btn danger" data-action="reset-ext-prefs">${escapeHtml(t("resetExtPrefs"))}</button>
+    </div>
+
+    <div class="pb-setting-section">${locale === "en" ? "Card sync" : "卡片同步"}</div>
+    <div class="pb-note">${({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[opts.sync?.color || "gray"]} ${escapeHtml(opts.sync?.message || (locale === "en" ? "Not paired yet" : "尚未配对"))}</div>
+    <div class="pb-note">${locale === "en" ? "Cards only — no settings sync. Your data stays yours; sync needs no server of ours." : "只同步卡片内容，不同步设置。数据在你自己手里，同步不用我的服务器。"}</div>
+    <div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-base" value="${escapeHtml(opts.sync?.dshBaseUrl || "http://127.0.0.1:3080")}" placeholder="http://127.0.0.1:3080" aria-label="DSH">
+      <input class="pb-custom-host" id="pb-sync-code" value="" placeholder="${locale === "en" ? "Pairing code" : "配对码"}" aria-label="${locale === "en" ? "Pairing code" : "配对码"}">
+      <button class="pb-btn primary" data-action="sync-pair">${opts.sync?.paired ? (locale === "en" ? "Re-pair" : "重新配对") : (locale === "en" ? "Pair" : "配对")}</button>
+    </div>
+    <div class="pb-setting-actions">
+      <button class="pb-btn" data-action="sync-now">${locale === "en" ? "Sync now" : "立即同步"}</button>
+    </div>
+    <div class="pb-note">${locale === "en" ? "GitHub private backup (optional, off by default). Token stays on this device only." : "GitHub 私有备份（可选，默认关）。Token 只存本机，绝不进同步数据。"}</div>
+    <div class="pb-setting-row">
+      <span class="pb-setting-label">GitHub ${locale === "en" ? "backup" : "备份"}</span>
+      ${switchHtml("sync-github-toggle", Boolean(opts.sync?.githubEnabled), "GitHub")}
+    </div>
+    <div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-gh-owner" value="${escapeHtml(opts.sync?.githubOwner || "")}" placeholder="${locale === "en" ? "GitHub user" : "GitHub 用户名"}" aria-label="GitHub owner">
+      <input class="pb-custom-host" id="pb-sync-gh-repo" value="${escapeHtml(opts.sync?.githubRepo || "")}" placeholder="${locale === "en" ? "Private repo" : "私有仓库名"}" aria-label="GitHub repo">
+    </div>
+    <div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-gh-token" type="password" value="" placeholder="${opts.sync?.hasGithubToken ? (locale === "en" ? "Token saved (leave blank to keep)" : "Token 已保存（留空不改）") : "GitHub Token"}" aria-label="GitHub Token">
+      <button class="pb-btn" data-action="sync-github-save">${locale === "en" ? "Save & back up" : "保存并立即备份"}</button>
     </div>
     <div class="pb-setting-section">${escapeHtml(t("aboutSection"))}</div>
     <div class="pb-setting-row"><span class="pb-setting-label">PromptBox · ${escapeHtml(t("version", { version: opts.version || PANEL_VERSION }))}</span></div>

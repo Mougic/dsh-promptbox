@@ -344,5 +344,7 @@
   "bookmarks.linkCount": "{count} 个链接",
   "settings.bookmarks": "收藏夹",
   "toast.urlCopied": "网址已复制",
-  "search.linksOnly": "链接"
+  "search.linksOnly": "链接",
+  "settings.sync": "卡片同步",
+  "settings.syncCards": "同步卡片到浏览器扩展"
 }

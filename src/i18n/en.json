@@ -344,5 +344,7 @@
   "bookmarks.linkCount": "{count} links",
   "settings.bookmarks": "Bookmarks",
   "toast.urlCopied": "URL copied",
-  "search.linksOnly": "Link"
+  "search.linksOnly": "Link",
+  "settings.sync": "Card sync",
+  "settings.syncCards": "Sync cards to browser extension"
 }

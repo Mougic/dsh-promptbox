@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PromptBox 提示词盒子",
-  "version": "3.3.1",
+  "version": "3.4.0",
   "description": "提示词库：分类/搜索/标签/收藏，在 ChatGPT、Claude、Gemini、DeepSeek、豆包、Kimi、通义对话页输入框旁一键填入，支持变量填充与 Markdown/JSON 导入导出。",
   "action": {
     "default_title": "PromptBox 提示词盒子",
@@ -38,7 +38,10 @@
     "https://www.kimi.com/*",
     "https://kimi.moonshot.cn/*",
     "https://tongyi.aliyun.com/*",
-    "https://www.qianwen.com/*"
+    "https://www.qianwen.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://api.github.com/*"
   ],
   "content_scripts": [
     {

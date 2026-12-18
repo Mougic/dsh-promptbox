@@ -39,6 +39,10 @@ export interface PanelHost {
   onBackupView(): void;
   /** 设置页「备份并更新」：安全更新流程（先备份再给更新命令） */
   onSafeUpdate(): void;
+  /** 设置页「卡片同步」：本地直连 + GitHub 私有备份（v3.4，扩展侧无此入口时不显示） */
+  onSyncSettings?(): void;
+  /** 同步状态点颜色（绿已同步/黄待同步/红失败/灰未启用） */
+  syncStatusColor?(): "green" | "yellow" | "red" | "gray";
   onReload(): void;
   onEdit(card: Card | null): void;
   /** 预览界面追加/替换：直接填入原文（含 {{变量}} 占位），不弹变量填写；返回是否已填入或已复制兜底 */
@@ -1988,6 +1992,12 @@ export class Panel {
           row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
           row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
         ]),
+        ...(this.host.onSyncSettings ? [group(t("settings.sync"), [
+          row(t("settings.syncCards"), {
+            value: ({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[this.host.syncStatusColor?.() || "gray"],
+            onSelect: closeThen(() => this.host.onSyncSettings?.()),
+          }),
+        ])] : []),
         group(t("settings.bookmarks"), [
           row(t("bookmarks.hide"), {
             checked: Boolean(this.host.ui.bookmarksHidden),

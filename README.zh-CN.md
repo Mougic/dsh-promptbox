@@ -16,7 +16,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.3.1
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.4.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 ## 安全更新
 
 1. 打开 PromptBox，进入「设置 → 数据 → 备份并更新」。
-2. 输入目标版本标签（例如 `v3.3.1`），点击「备份并继续」。
+2. 输入目标版本标签（例如 `v3.4.0`），点击「备份并继续」。
 3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
 4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
 
@@ -116,6 +116,21 @@ npm run pack         # npm pack --dry-run
 也可自定义任意站点启用（可选权限、用户主动授权）。扩展同时独立开源在
 [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser)（MIT），
 与本仓同版本号同步发布：本仓 `browser-extension/` 为开发源，发版时由同步脚本镜像到独立仓。
+
+## 卡片同步（v3.4）
+
+DSH 插件与浏览器扩展之间可自动同步**卡片内容**（提示词正文、标题、分类/标签、收藏、变量定义），
+**不同步任何设置**（界面、语言、邮件配置、站点开关、入口位置、快捷键、排序偏好、最近使用各管各的）。
+**数据在你自己手里，同步不用我的服务器。**
+
+- **本地直连（为主）**：DSH 插件在本机 `127.0.0.1` 提供同步接口。DSH 设置 → 卡片同步 → 生成扩展配对码，
+  在扩展设置 → 卡片同步填入配对码完成连接（配对令牌只存本机，防其他网页乱连）。
+  之后两边改卡自动对账（DSH 每分钟、扩展打开面板时）；DSH 未开时扩展用本地缓存，恢复后自动合并。
+  冲突按卡片更新时间谁新听谁，删除留墓碑标记不会复活。
+- **GitHub 私有备份（为备，默认关）**：在设置里主动开启并填你的私有仓库与 Token 后，
+  卡片同步到该仓库的 `cards.json`，每次同步一个 commit，可回滚。Token 只存本机，
+  绝不进入同步数据；建议只授权这一个仓库。换电脑时靠它恢复。
+- 同步状态在设置里可见：🟢 已同步 / 🟡 待同步 / 🔴 失败（附分阶段原因）。
 
 ## 已知限制
 

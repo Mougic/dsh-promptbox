@@ -8,13 +8,14 @@
 // REGISTER_FAILED（路径重复等）不重试：重试只会重复撞同一错误。
 import { installPolishRoute, type RouteInstallResult } from "./polish-route.ts";
 import { installMailRoute, type MailRouteInstallResult } from "./mail-route.ts";
+import { installSyncRoute, type SyncRouteInstallResult } from "./sync-route.ts";
 
 export const name = "dsh-promptbox";
 
 /** webServer 未就绪时的重试间隔（毫秒），共 5 次、约 15.5 秒内完成 */
 export const ROUTE_RETRY_DELAYS = [500, 1000, 2000, 4000, 8000];
 
-type InstallResult = RouteInstallResult | MailRouteInstallResult;
+type InstallResult = RouteInstallResult | MailRouteInstallResult | SyncRouteInstallResult;
 
 interface RouteState {
   registered: boolean;
@@ -84,12 +85,15 @@ function installWithRetry(
 export function apply(ctx: any) {
   const polish = installWithRetry(ctx, "polish", installPolishRoute);
   const mail = installWithRetry(ctx, "mail", installMailRoute);
+  const sync = installWithRetry(ctx, "sync", installSyncRoute);
   // getter：重试异步成功后，外部再读返回值能看到最新注册状态
   return {
     get polishRoute() { return polish.registered; },
     get mailRoute() { return mail.registered; },
     get polishReason() { return polish.reason; },
     get mailReason() { return mail.reason; },
+    get syncRoute() { return sync.registered; },
+    get syncReason() { return sync.reason; },
     // 兼容旧字段：优先报邮件路由的失败原因（v2.8 只报 polish 的，用户侧误判来源）
     get reason() { return mail.reason ?? polish.reason; },
   };

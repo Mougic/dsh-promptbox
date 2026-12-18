@@ -59,7 +59,8 @@ function manifestFor(browser) {
       browser === "firefox"
         ? { scripts: ["background.js"] } // Firefox MV3 event page
         : { service_worker: "background.js" }, // Chrome/Edge MV3 service worker
-    host_permissions: ALL_MATCHES,
+    // v3.4 卡片同步：loopback 连本机 DSH（配对令牌校验），api.github.com 做可选私有备份
+    host_permissions: [...ALL_MATCHES, "http://127.0.0.1/*", "http://localhost/*", "https://api.github.com/*"],
     content_scripts: [
       {
         matches: ALL_MATCHES,

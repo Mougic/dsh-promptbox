@@ -105,18 +105,21 @@ test("预览三选一与最近删除剩余天数渲染", () => {
   assert.ok(deleted.includes("90") || deleted.includes("剩余"));
 });
 
-test("设置页：五组（通用/外观/站点/数据与备份/关于）+ 邮件导出 + 双仓链接", () => {
+test("设置页：六组（通用/外观/站点/数据与备份/卡片同步/关于）+ 邮件导出 + 双仓链接", () => {
   const html = settingsHtml({
     locale: "zh",
     snapshots: [],
     sites: [{ id: "chatgpt", name: "ChatGPT", enabled: true }],
     customSites: ["example.com"],
   } as any);
-  for (const group of ["通用", "外观", "站点", "数据与备份", "关于"]) {
+  for (const group of ["通用", "外观", "站点", "数据与备份", "卡片同步", "关于"]) {
     assert.ok(html.includes(group), `缺分组 ${group}`);
   }
   assert.ok(html.includes("English"));
-  assert.ok(html.includes("3.3.1"));
+  assert.ok(html.includes("3.4.0"));
+  assert.ok(html.includes('data-action="sync-pair"'), "应有同步配对入口");
+  assert.ok(html.includes('data-action="sync-now"'), "应有立即同步入口");
+  assert.ok(html.includes('data-action="sync-github-save"'), "应有 GitHub 备份入口");
   assert.ok(html.includes("releases"));
   assert.ok(html.includes("promptbox-browser"), "关于应链独立仓");
   assert.ok(html.includes('data-action="mail-export"'));

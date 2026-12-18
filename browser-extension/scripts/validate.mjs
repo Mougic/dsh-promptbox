@@ -39,9 +39,11 @@ for (const [dirName, browser] of [["dist", "chrome"], ["dist-firefox", "firefox"
   for (const banned of ["tabs", "cookies", "activeTab", "webRequest", "<all_urls>"]) {
     check(!JSON.stringify(manifest).includes(`"${banned}"`), `${dirName}: 不应申请权限 ${banned}`);
   }
+  // v3.4 卡片同步额外 host：loopback 连本机 DSH + api.github.com 可选备份，除此之外不许加
+  const SYNC_HOSTS = ["http://127.0.0.1/*", "http://localhost/*", "https://api.github.com/*"];
   check(
-    JSON.stringify(manifest.host_permissions) === JSON.stringify(ALL_MATCHES),
-    `${dirName}: host_permissions 与 src/sites.ts 不一致`,
+    JSON.stringify(manifest.host_permissions) === JSON.stringify([...ALL_MATCHES, ...SYNC_HOSTS]),
+    `${dirName}: host_permissions 与 src/sites.ts + 同步 host 不一致`,
   );
   const cs = manifest.content_scripts?.[0];
   check(cs && JSON.stringify(cs.matches) === JSON.stringify(ALL_MATCHES), `${dirName}: content_scripts.matches 与 sites.ts 不一致`);

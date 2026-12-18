@@ -17,6 +17,8 @@ import {
   type MailSendStage, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
+import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, type SyncPrefs } from "../core/sync-prefs.ts";
+import { requestPairCode, runDshLocalSync, runGithubSync } from "../core/sync-client.ts";
 import {
   applySystemMacros, cardTitle, fillVariables, formatTime, loadVarMemory, localizedCardPrompt,
   promptableVariables, resolveLocale, saveVarMemory, type VariableSpec,
@@ -91,6 +93,10 @@ export class App {
   private mailLast: { status?: number; code?: string } = {};
   /** 候选路径成功过的前缀（如 "/dsh"），之后优先用它 */
   private mailRoutePrefix = "";
+  /** 卡片同步本机偏好（v3.4，只存本机，不进同步快照） */
+  private syncPrefs: SyncPrefs;
+  private syncTimer: number | null = null;
+  private syncRunning = false;
 
   constructor(ctx: any) {
     this.ctx = ctx;
@@ -100,6 +106,7 @@ export class App {
     this.ui = bootstrapUI(this.storage);
     this.locale = resolveLocale(this.ui.locale, this.doc.documentElement?.lang, navigator.language);
     this.t = createI18n(this.locale);
+    this.syncPrefs = ensureDeviceId(this.storage, loadSyncPrefs(this.storage), "dsh");
     this.store.watchExternalChanges(() => {
       this.panel?.view.render();
     });
@@ -111,6 +118,7 @@ export class App {
     this.startObserver();
     this.watchComposer();
     this.afterBoot();
+    this.startAutoSync();
     return { dispose: () => this.dispose() };
   }
 
@@ -119,6 +127,8 @@ export class App {
     this.observer = null;
     this.hideQuickStrip();
     if (this.throttle !== null) window.clearTimeout(this.throttle);
+    if (this.syncTimer !== null) window.clearInterval(this.syncTimer);
+    this.syncTimer = null;
     this.panel?.overlay.close();
     this.panel = null;
     this.entry?.remove();
@@ -265,6 +275,8 @@ export class App {
         onImportBookmarks: () => this.importBookmarksFlow(),
         onBackupView: () => this.openBackups(),
         onSafeUpdate: () => this.openSafeUpdate(),
+        onSyncSettings: () => this.openSyncSettings(),
+        syncStatusColor: () => syncStatusColor(this.syncPrefs),
         onOpenPanel: () => this.openPanel(),
         onReload: () => this.rebuild(),
         onEdit: (card) => this.openEditor(card),
@@ -337,6 +349,114 @@ export class App {
   }
 
   /** 插件内安全更新：备份成功前不展示更新命令，避免绕过备份直接更新。 */
+  // ---------- 卡片同步（v3.4：本地直连为主，GitHub 私有备份为备） ----------
+  private startAutoSync(): void {
+    const tick = () => { void this.runSyncRound(false); };
+    window.setTimeout(tick, 3000);
+    this.syncTimer = window.setInterval(tick, 60000);
+  }
+
+  /** 一轮同步：本地直连（开关开时）+ GitHub 备份（开启且填齐时）。失败只记状态点，不弹窗打扰。 */
+  private async runSyncRound(manual: boolean): Promise<string> {
+    if (this.syncRunning) return "同步进行中…";
+    this.syncRunning = true;
+    const messages: string[] = [];
+    try {
+      if (this.syncPrefs.localEnabled) {
+        const r = await runDshLocalSync({
+          store: this.store, storage: this.storage, prefs: this.syncPrefs,
+          pathPrefix: this.mailRoutePrefix,
+        });
+        messages.push(r.message);
+        if (r.changed > 0) this.panel?.view.render();
+      }
+      if (this.syncPrefs.githubEnabled) {
+        const r = await runGithubSync({ store: this.store, storage: this.storage, prefs: this.syncPrefs });
+        messages.push(r.message);
+        if (r.changed > 0) this.panel?.view.render();
+      }
+      if (!messages.length) messages.push("同步未开启");
+    } finally {
+      this.syncRunning = false;
+    }
+    const text = messages.join("；");
+    if (manual) this.notify(text);
+    return text;
+  }
+
+  private openSyncSettings(): void {
+    const prefs = this.syncPrefs;
+    const overlay = openOverlay({ label: "卡片同步", onClose: () => this.panel?.view.render() });
+    const dot = () => ({ green: "🟢 已同步", yellow: "🟡 待同步", red: "🔴 同步失败", gray: "⚪ 未开启" } as const)[syncStatusColor(prefs)];
+    const status = el("div", { class: "pbx-sub", attrs: { role: "status" },
+      text: `${dot()}${prefs.lastMessage ? " · " + prefs.lastMessage : ""}` });
+    const refresh = () => { status.textContent = `${dot()}${prefs.lastMessage ? " · " + prefs.lastMessage : ""}`; };
+    const input = (label: string, value: string, type = "text", placeholder = "") => {
+      const node = el("input", { class: "pbx-input", attrs: { type, placeholder, "aria-label": label } }) as HTMLInputElement;
+      node.value = value;
+      return node;
+    };
+    const ownerInput = input("GitHub 用户名", prefs.githubOwner, "text", "GitHub 用户名");
+    const repoInput = input("私有仓库名", prefs.githubRepo, "text", "私有仓库名（如 promptbox-sync）");
+    const tokenInput = input("GitHub Token", prefs.githubToken, "password", "GitHub Token（只存本机）");
+    const pairStatus = el("div", { class: "pbx-sub", attrs: { role: "status" },
+      text: "在浏览器扩展设置里输入配对码完成连接，配对码 5 分钟内有效。" });
+    const saveGithub = () => {
+      prefs.githubOwner = ownerInput.value.trim();
+      prefs.githubRepo = repoInput.value.trim();
+      prefs.githubToken = tokenInput.value.trim();
+      saveSyncPrefs(this.storage, prefs);
+    };
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      dialogHead("卡片同步", this.t("edit.close"), () => overlay.close()),
+      el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
+        el("div", { class: "pbx-sub", text: "只同步卡片内容（提示词/分类/标签/收藏/变量），不同步任何设置。数据在你自己手里，同步不用我的服务器。" }),
+        status,
+        el("div", { class: "pbx-settings-group-title", text: "本地直连（与浏览器扩展）" }),
+        el("button", { class: "pbx-btn", attrs: { type: "button" },
+          text: prefs.localEnabled ? "本地直连：开（点击关闭）" : "本地直连：关（点击开启）",
+          on: { click: (ev: Event) => {
+            prefs.localEnabled = !prefs.localEnabled;
+            saveSyncPrefs(this.storage, prefs);
+            (ev.currentTarget as HTMLElement).textContent = prefs.localEnabled ? "本地直连：开（点击关闭）" : "本地直连：关（点击开启）";
+            refresh();
+          } } }),
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "生成扩展配对码",
+          on: { click: async () => {
+            try {
+              const { code } = await requestPairCode({ pathPrefix: this.mailRoutePrefix });
+              pairStatus.textContent = `配对码：${code}（5 分钟内在扩展设置里输入）`;
+            } catch (e: any) {
+              pairStatus.textContent = `配对码生成失败：${String(e?.message || "UNKNOWN")}（确认 DSH 本地路由已注册）`;
+            }
+          } } }),
+        pairStatus,
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "立即同步",
+          on: { click: async () => { status.textContent = "🟡 同步中…"; await this.runSyncRound(true); refresh(); } } }),
+        el("div", { class: "pbx-settings-group-title", text: "GitHub 私有备份（可选）" }),
+        el("div", { class: "pbx-sub", text: "开启后卡片同步到你的私有仓库 cards.json，每次同步一个 commit。Token 只存本机，绝不进入同步数据；建议只授权这一个仓库。" }),
+        el("button", { class: "pbx-btn", attrs: { type: "button" },
+          text: prefs.githubEnabled ? "GitHub 备份：开（点击关闭）" : "GitHub 备份：关（点击开启）",
+          on: { click: (ev: Event) => {
+            saveGithub();
+            prefs.githubEnabled = !prefs.githubEnabled;
+            saveSyncPrefs(this.storage, prefs);
+            (ev.currentTarget as HTMLElement).textContent = prefs.githubEnabled ? "GitHub 备份：开（点击关闭）" : "GitHub 备份：关（点击开启）";
+            refresh();
+          } } }),
+        ownerInput, repoInput, tokenInput,
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "保存并立即备份",
+          on: { click: async () => {
+            saveGithub();
+            if (!prefs.githubEnabled) { prefs.githubEnabled = true; saveSyncPrefs(this.storage, prefs); }
+            status.textContent = "🟡 同步中…";
+            await this.runSyncRound(true);
+            refresh();
+          } } }),
+      ]),
+    ]));
+  }
+
   private openSafeUpdate(): void {
     const t = this.t;
     const overlay = openOverlay({ label: t("update.title"), onClose: () => this.panel?.view.render() });
@@ -524,6 +644,8 @@ export class App {
       onImportBookmarks: () => this.importBookmarksFlow(),
       onBackupView: () => this.openBackups(),
       onSafeUpdate: () => this.openSafeUpdate(),
+        onSyncSettings: () => this.openSyncSettings(),
+        syncStatusColor: () => syncStatusColor(this.syncPrefs),
       onReload: () => this.rebuild(),
       onEdit: (card) => this.openEditor(card),
       onInsertText: (card, text, mode) => this.insertText(card, text, { mode, skipVariables: true }),
