@@ -16,7 +16,7 @@ Open your prompt library right beside the composer: browse by category, search, 
 
 ```bash
 # From Git (prebuilt artifacts are committed; no build approval needed)
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.5.0
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.5.1
 
 # Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Safe update
 
 1. Open PromptBox, go to **Settings → Data → Back up and update**.
-2. Enter the target version tag (for example `v3.5.0`) and choose **Back up and continue**.
+2. Enter the target version tag (for example `v3.5.1`) and choose **Back up and continue**.
 3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
 4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 

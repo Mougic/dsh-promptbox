@@ -687,6 +687,8 @@ a.pbx-link:hover { text-decoration: underline; }
 .pbx-settings-row:focus-visible { outline: none; box-shadow: var(--pbx-ring); }
 .pbx-settings-row svg { width: 14px; height: 14px; color: var(--pbx-accent); flex: 0 0 auto; }
 .pbx-settings-row-value { color: var(--pbx-muted); font-variant-numeric: tabular-nums; }
+.pbx-settings-row-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pbx-settings-row-sub { color: var(--pbx-muted); font-size: var(--pbx-fs-xs); line-height: 1.4; }
 .pbx-settings-row[aria-checked="true"] .pbx-settings-row-label { font-weight: 600; }
 
 /* ---------- 备份查看简化 / 变量实时预览 ---------- */

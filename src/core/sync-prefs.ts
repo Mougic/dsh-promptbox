@@ -27,6 +27,12 @@ export interface SyncPrefs {
   lastStatus: SyncStatusKind;
   /** 最近一次同步结果说明（分阶段原因，不含令牌） */
   lastMessage: string;
+  /** 最近一次失败的错误码（CONNECTION_REFUSED/BAD_PAIR_CODE 等，成功清零） */
+  lastErrorCode: string;
+  /** 最近一次失败的阶段（connect/auth/pull/merge/push，成功清零） */
+  lastErrorStage: string;
+  /** 最近一次失败的 HTTP 状态（无则 0） */
+  lastHttpStatus: number;
 }
 
 export function defaultSyncPrefs(): SyncPrefs {
@@ -43,6 +49,9 @@ export function defaultSyncPrefs(): SyncPrefs {
     lastSyncAt: 0,
     lastStatus: "idle",
     lastMessage: "",
+    lastErrorCode: "",
+    lastErrorStage: "",
+    lastHttpStatus: 0,
   };
 }
 
@@ -78,6 +87,9 @@ export function migrateSyncPrefs(raw: unknown): SyncPrefs {
     lastSyncAt: Number.isFinite(data.lastSyncAt) ? data.lastSyncAt : 0,
     lastStatus: status,
     lastMessage: str(data.lastMessage),
+    lastErrorCode: str(data.lastErrorCode),
+    lastErrorStage: str(data.lastErrorStage),
+    lastHttpStatus: Number.isFinite(data.lastHttpStatus) ? data.lastHttpStatus : 0,
   };
 }
 
@@ -124,5 +136,49 @@ export function syncStatusText(prefs: SyncPrefs): string {
   if (!prefs.localEnabled && !prefs.githubEnabled) return dot;
   let message = prefs.lastMessage || "";
   if (!prefs.githubEnabled && /GitHub/.test(message) && prefs.lastStatus === "ok") message = "";
+  // 失败不抹掉上次成功：状态文案同时给出失败原因与上次成功时间（防假红/假绿）
+  if (prefs.lastStatus === "error" && prefs.lastSyncAt > 0) {
+    const when = new Date(prefs.lastSyncAt).toLocaleString("zh-CN", { hour12: false });
+    message = message ? `${message}（上次成功同步：${when}）` : `上次成功同步：${when}`;
+  }
   return message ? `${dot} · ${message}` : dot;
+}
+
+/**
+ * 复制同步诊断（v3.5.1）：地址/阶段/错误码/HTTP 状态/Origin 类型/版本，
+ * 供用户发回排查。绝不含配对令牌、GitHub Token、配对码——地址里的
+ * userinfo 剥掉，说明文案里万一混入令牌也替换掉。
+ */
+export function buildSyncDiagnostic(
+  prefs: SyncPrefs,
+  opts: { version: string; originType: string },
+): string {
+  let address = prefs.dshBaseUrl || "";
+  try {
+    const u = new URL(address);
+    u.username = "";
+    u.password = "";
+    address = u.toString().replace(/\/+$/, "");
+  } catch {
+    /* 地址本身格式错时原样展示（正是要排查的对象），但仍走下方令牌替换 */
+  }
+  const lines = [
+    "PromptBox 同步诊断",
+    `版本：v${opts.version}`,
+    `发起端：${opts.originType}`,
+    `DSH 地址：${address || "（未填）"}`,
+    `配对状态：${prefs.pairToken ? "已配对" : "未配对"}`,
+    `GitHub 备份：${prefs.githubEnabled ? "开" : "关"}`,
+    `最近状态：${prefs.lastStatus}`,
+    `失败阶段：${prefs.lastErrorStage || "无"}`,
+    `错误码：${prefs.lastErrorCode || "无"}`,
+    `HTTP 状态：${prefs.lastHttpStatus || "无"}`,
+    `上次成功同步：${prefs.lastSyncAt > 0 ? new Date(prefs.lastSyncAt).toISOString() : "从未"}`,
+    `最近说明：${prefs.lastMessage || "无"}`,
+  ];
+  let text = lines.join("\n");
+  for (const secret of [prefs.pairToken, prefs.githubToken]) {
+    if (secret) text = text.split(secret).join("***");
+  }
+  return text;
 }

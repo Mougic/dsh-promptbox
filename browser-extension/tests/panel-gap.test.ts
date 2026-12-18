@@ -105,25 +105,31 @@ test("预览三选一与最近删除剩余天数渲染", () => {
   assert.ok(deleted.includes("90") || deleted.includes("剩余"));
 });
 
-test("设置页：五组（通用/数据/同步/邮件备份/关于，外观/站点为通用子标题）+ 邮件导出 + 双仓链接", () => {
+test("设置页：同步卡置顶+通用/数据/关于（邮件并入数据）+ 双仓链接", () => {
   const html = settingsHtml({
     locale: "zh",
     snapshots: [],
     sites: [{ id: "chatgpt", name: "ChatGPT", enabled: true }],
     customSites: ["example.com"],
+    sync: {
+      color: "green", message: "已同步", paired: true,
+      dshBaseUrl: "http://127.0.0.1:3080", githubEnabled: true,
+      githubOwner: "", githubRepo: "", hasGithubToken: false,
+    },
   } as any);
-  for (const group of ["general", "data", "sync", "mail", "about"]) {
+  for (const group of ["sync", "general", "data", "about"]) {
     assert.ok(html.includes(`data-setting-group="${group}"`), `缺分组 ${group}`);
   }
-  assert.equal((html.match(/data-setting-group=/g) || []).length, 5, "设置应恰为五组");
-  for (const label of ["通用", "外观", "站点", "数据", "同步", "邮件备份", "关于"]) {
+  assert.equal((html.match(/data-setting-group=/g) || []).length, 4, "设置应恰为四组（邮件并入数据）");
+  assert.ok(html.indexOf('data-setting-group="sync"') < html.indexOf('data-setting-group="general"'), "同步卡置顶");
+  for (const label of ["通用", "站点", "数据", "同步", "邮件备份", "关于"]) {
     assert.ok(html.includes(label), `缺文案 ${label}`);
   }
   assert.ok(html.includes("English"));
-  assert.ok(html.includes("3.5.0"));
-  assert.ok(html.includes('data-action="sync-pair"'), "应有同步配对入口");
+  assert.ok(html.includes("3.5.1"));
+  assert.ok(html.includes('data-action="sync-pair"'), "已配对时高级区应有重新配对入口");
   assert.ok(html.includes('data-action="sync-now"'), "应有立即同步入口");
-  assert.ok(html.includes('data-action="sync-github-save"'), "应有 GitHub 备份入口");
+  assert.ok(html.includes('data-action="sync-github-save"'), "GitHub 开时应有备份入口");
   assert.ok(html.includes("releases"));
   assert.ok(html.includes("promptbox-browser"), "关于应链独立仓");
   assert.ok(html.includes('data-action="mail-export"'));

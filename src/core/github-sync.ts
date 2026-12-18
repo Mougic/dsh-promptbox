@@ -111,8 +111,10 @@ export async function syncWithGithub(opts: {
       method: "GET",
       headers,
     });
-  } catch {
-    throw syncError("pull", "network");
+  } catch (e: any) {
+    // background 中转已分类的码（预检被拦/后台未响应）原样透传，不降级成含糊 network
+    const code = String(e?.code || e?.message || "");
+    throw syncError("pull", ["PREFLIGHT_FAILED", "CORS_BLOCKED", "BACKGROUND_UNAVAILABLE"].includes(code) ? code : "network");
   }
 
   if (getRes.status === 404) {
@@ -169,8 +171,9 @@ export async function syncWithGithub(opts: {
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(putBody),
     });
-  } catch {
-    throw syncError("push", "network");
+  } catch (e: any) {
+    const code = String(e?.code || e?.message || "");
+    throw syncError("push", ["PREFLIGHT_FAILED", "CORS_BLOCKED", "BACKGROUND_UNAVAILABLE"].includes(code) ? code : "network");
   }
   if (!(putRes.status >= 200 && putRes.status < 300)) {
     throw syncError(stageForStatus(putRes.status, "push"), putRes.status);

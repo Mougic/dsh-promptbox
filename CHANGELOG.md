@@ -2,6 +2,17 @@
 
 本文件记录 PromptBox 的重要变更，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [3.5.1] - 2026-12-18
+
+### Fixed
+
+- **扩展面板内配对/本地同步必失败（UNREACHABLE 误报）**：面板跑在 AI 网页 content script 里直发 fetch，Origin 是网页域名，被 DSH host 扩展 Origin 白名单拒，预检失败被一律报成「确认 DSH 已打开」。现配对/本地同步/GitHub fetch 全部经 background 中转执行（扩展 Origin + host_permissions，host 白名单不放松，只中转 loopback 同步路由与 api.github.com contents 白名单目标）；popup 同走中转不回退，Firefox event page 同理。
+- **同步错误按真实原因分类**：连接被拒绝（DSH 未开/端口不对）、预检 CORS 被拦、来源被拒、路由未注册 404/405、配对码错误或过期、配对令牌失效、地址格式错、扩展后台未响应，文案各异；新增「复制同步诊断」（地址/阶段/错误码/HTTP 状态/Origin 类型/版本，不含 token 与配对码）；多通道一轮任一失败整体记失败防假绿，失败保留上次成功时间。
+
+### Changed
+
+- **设置简化（扩展与 DSH 对齐）**：同步卡置顶 + 通用/数据/关于，邮件并入数据组一行；站点折叠「已启用 N/7」、备份快照折叠（条数）、高级/危险区折叠，GitHub 输入框开关开才展开，DSH 地址默认藏高级、非默认才显一级，说明文字收副标题；一级默认 ≤15 行、功能不删，搜索命中折叠项自动展开高亮，Esc 逐级不回退，开关开/关状态词保留。DSH 同步弹窗 GitHub 输入同样条件展开并加复制诊断。
+
 ## [3.5.0] - 2026-12-18
 
 ### Fixed

@@ -280,7 +280,12 @@ test("syncFailureMessage：分阶段中文原因，各阶段不同且含具体�
   assert.match(syncFailureMessage("pull", "invalid-remote"), /不是有效的 PromptBox 数据/);
   assert.match(syncFailureMessage("pull", "network"), /网络/);
   // UI 层字符串码同样给出具体原因
-  assert.match(syncFailureMessage("connect", "UNREACHABLE"), /DSH 未运行/);
+  // v3.5.1：连接类失败按真实原因分类，不再一律 UNREACHABLE
+  assert.match(syncFailureMessage("connect", "CONNECTION_REFUSED"), /连接被拒绝/);
+  assert.match(syncFailureMessage("connect", "PREFLIGHT_FAILED"), /预检/);
+  assert.match(syncFailureMessage("auth", "BAD_PAIR_CODE"), /配对码错误或已过期/);
+  assert.match(syncFailureMessage("auth", "BAD_TOKEN"), /令牌已失效/);
+  assert.match(syncFailureMessage("connect", "BAD_ADDRESS"), /地址格式不正确/);
   assert.match(syncFailureMessage("auth", "NOT_PAIRED"), /配对/);
   assert.match(syncFailureMessage("auth", "GITHUB_NOT_CONFIGURED"), /owner/);
   assert.match(syncFailureMessage("pull", "BAD_SNAPSHOT"), /无效/);

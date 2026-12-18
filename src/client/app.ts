@@ -17,8 +17,8 @@ import {
   type MailSendStage, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
-import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, syncStatusText, type SyncPrefs } from "../core/sync-prefs.ts";
-import { requestPairCode, runDshLocalSync, runGithubSync } from "../core/sync-client.ts";
+import { buildSyncDiagnostic, ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, syncStatusText, type SyncPrefs } from "../core/sync-prefs.ts";
+import { recordSyncRound, requestPairCode, runDshLocalSync, runGithubSync, type SyncRunResult } from "../core/sync-client.ts";
 import { syncFailureMessage } from "../core/sync.ts";
 import {
   applySystemMacros, cardTitle, fillVariables, formatTime, loadVarMemory, localizedCardPrompt,
@@ -278,6 +278,7 @@ export class App {
         onSafeUpdate: () => this.openSafeUpdate(),
         onSyncSettings: () => this.openSyncSettings(),
         syncStatusColor: () => syncStatusColor(this.syncPrefs),
+        syncStatusText: () => syncStatusText(this.syncPrefs),
         onOpenPanel: () => this.openPanel(),
         onReload: () => this.rebuild(),
         onEdit: (card) => this.openEditor(card),
@@ -362,28 +363,29 @@ export class App {
     if (this.syncRunning) return "同步进行中…";
     this.syncRunning = true;
     (this.store.state as any).ui = this.ui;
-    const messages: string[] = [];
+    const results: SyncRunResult[] = [];
     try {
       if (this.syncPrefs.localEnabled) {
         const r = await runDshLocalSync({
           store: this.store, storage: this.storage, prefs: this.syncPrefs,
           pathPrefix: this.mailRoutePrefix,
         });
-        messages.push(r.message);
+        results.push(r);
         if (r.changed > 0) this.panel?.view.render();
       }
       if (this.syncPrefs.githubEnabled) {
         const r = await runGithubSync({ store: this.store, storage: this.storage, prefs: this.syncPrefs });
-        messages.push(r.message);
+        results.push(r);
         if (r.changed > 0) this.panel?.view.render();
       }
-      if (!messages.length) messages.push("同步未开启");
+      // 任一通道失败整体记 error，防后跑的成功通道把状态刷成假绿
+      recordSyncRound(this.storage, this.syncPrefs, results);
     } finally {
       this.syncRunning = false;
       // 同步带回的语言若已变更，落盘 UI 偏好（下次打开生效，不打断当前操作）
       saveUI(this.storage, this.ui);
     }
-    const text = messages.join("；");
+    const text = results.map((r) => r.message).join("；") || "同步未开启";
     if (manual) this.notify(text);
     return text;
   }
@@ -411,13 +413,30 @@ export class App {
     };
     const localToggle = appleToggle({ label: "本地直连", checked: prefs.localEnabled,
       onChange: (on) => { prefs.localEnabled = on; saveSyncPrefs(this.storage, prefs); refresh(); } });
+    // GitHub 输入框开关开才展开（与扩展对齐）；关时只留开关行，已填值不丢
+    const githubFields = el("div", { class: "pbx-sync-github-fields" }, [
+      ownerInput, repoInput, tokenInput,
+      el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "保存并立即备份",
+        on: { click: async () => {
+          saveGithub();
+          if (!prefs.githubEnabled) { prefs.githubEnabled = true; githubToggle.setChecked(true); githubFields.hidden = false; saveSyncPrefs(this.storage, prefs); }
+          status.textContent = "🟡 同步中…";
+          await this.runSyncRound(true);
+          refresh();
+        } } }),
+    ]);
+    githubFields.hidden = !prefs.githubEnabled;
     const githubToggle = appleToggle({ label: "GitHub 备份", checked: prefs.githubEnabled,
-      onChange: (on) => { saveGithub(); prefs.githubEnabled = on; saveSyncPrefs(this.storage, prefs); refresh(); } });
+      onChange: (on) => {
+        saveGithub(); prefs.githubEnabled = on; saveSyncPrefs(this.storage, prefs);
+        githubFields.hidden = !on; refresh();
+      } });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
       dialogHead("卡片同步", this.t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
-        el("div", { class: "pbx-sub", text: "卡片全同步（提示词/分类/标签/收藏/变量）；设置只同步语言与分类顺序，站点开关、入口位置、邮件配置各管各的。数据在你自己手里，同步不用我的服务器。" }),
+        // 同步卡置顶：状态（含失败原因/上次成功）一眼清，说明收副标题
         status,
+        el("div", { class: "pbx-sub", text: "卡片全同步（提示词/分类/标签/收藏/变量）；设置只同步语言与分类顺序，站点开关、入口位置、邮件配置各管各的。数据在你自己手里，同步不用我的服务器。" }),
         el("div", { class: "pbx-settings-group-title", text: "本地直连（与浏览器扩展）" }),
         localToggle.root,
         el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "生成扩展配对码",
@@ -435,14 +454,15 @@ export class App {
         el("div", { class: "pbx-settings-group-title", text: "GitHub 私有备份（可选）" }),
         el("div", { class: "pbx-sub", text: "开启后卡片同步到你的私有仓库 cards.json，每次同步一个 commit。Token 只存本机，绝不进入同步数据；建议只授权这一个仓库。" }),
         githubToggle.root,
-        ownerInput, repoInput, tokenInput,
-        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "保存并立即备份",
+        githubFields,
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "复制同步诊断",
           on: { click: async () => {
-            saveGithub();
-            if (!prefs.githubEnabled) { prefs.githubEnabled = true; githubToggle.setChecked(true); saveSyncPrefs(this.storage, prefs); }
-            status.textContent = "🟡 同步中…";
-            await this.runSyncRound(true);
-            refresh();
+            const text = buildSyncDiagnostic(prefs, {
+              version: PLUGIN_VERSION_STRING,
+              originType: "DSH 客户端（同源）",
+            });
+            const copied = await copyTextToClipboard(text, this.doc).catch(() => false);
+            this.notify(copied ? "同步诊断已复制（不含令牌与配对码）" : "复制失败");
           } } }),
       ]),
     ]));
@@ -638,6 +658,7 @@ export class App {
       onSafeUpdate: () => this.openSafeUpdate(),
         onSyncSettings: () => this.openSyncSettings(),
         syncStatusColor: () => syncStatusColor(this.syncPrefs),
+        syncStatusText: () => syncStatusText(this.syncPrefs),
       onReload: () => this.rebuild(),
       onEdit: (card) => this.openEditor(card),
       onInsertText: (card, text, mode) => this.insertText(card, text, { mode, skipVariables: true }),

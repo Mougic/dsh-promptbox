@@ -43,6 +43,8 @@ export interface PanelHost {
   onSyncSettings?(): void;
   /** 同步状态点颜色（绿已同步/黄待同步/红失败/灰未启用） */
   syncStatusColor?(): "green" | "yellow" | "red" | "gray";
+  /** 同步状态文案（设置同步卡副标题，失败含原因与上次成功时间） */
+  syncStatusText?(): string;
   onReload(): void;
   onEdit(card: Card | null): void;
   /** 预览界面追加/替换：直接填入原文（含 {{变量}} 占位），不弹变量填写；返回是否已填入或已复制兜底 */
@@ -2025,13 +2027,13 @@ export class Panel {
   }
 
   /**
-   * 设置页（苹果分组列表）：语言单选 / 数据 / 关于。
-   * 原右上角的语言、导入、导出、备份查看、帮助全部收进这里，全可达。
+   * 设置页（苹果分组列表，v3.5.1 与扩展对齐）：同步卡置顶 + 通用/数据/关于，
+   * 邮件并入数据组一行，说明收副标题。原右上角入口全部收进这里，全可达。
    */
   private openSettings(): void {
     const t = this.host.t;
     const overlay = openOverlay({ label: t("settings.title"), onClose: () => this.render() });
-    const row = (label: string, opts: { value?: string; checked?: boolean; onSelect: () => void }) =>
+    const row = (label: string, opts: { value?: string; checked?: boolean; subtitle?: string; onSelect: () => void }) =>
       el("button", {
         class: "pbx-settings-row",
         attrs: {
@@ -2040,7 +2042,10 @@ export class Panel {
         },
         on: { click: opts.onSelect },
       }, [
-        el("span", { class: "pbx-settings-row-label", text: label }),
+        el("span", { class: "pbx-settings-row-main" }, [
+          el("span", { class: "pbx-settings-row-label", text: label }),
+          opts.subtitle ? el("span", { class: "pbx-settings-row-sub", text: opts.subtitle }) : null,
+        ]),
         el("span", { class: "pbx-grow" }),
         opts.value ? el("span", { class: "pbx-settings-row-value", text: opts.value }) : null,
         opts.checked ? icon("check") : null,
@@ -2067,6 +2072,13 @@ export class Panel {
     }) as HTMLInputElement;
     const body = el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
         searchInput,
+        ...(this.host.onSyncSettings ? [group(t("settings.sync"), [
+          row(t("settings.syncCards"), {
+            value: ({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[this.host.syncStatusColor?.() || "gray"],
+            subtitle: this.host.syncStatusText?.(),
+            onSelect: closeThen(() => this.host.onSyncSettings?.()),
+          }),
+        ])] : []),
         group(t("settings.general"), [
           row(t("settings.languageZh"), { checked: this.host.locale === "zh", onSelect: pickLocale("zh") }),
           row(t("settings.languageEn"), { checked: this.host.locale === "en", onSelect: pickLocale("en") }),
@@ -2088,15 +2100,11 @@ export class Panel {
           row(t("header.export") + " · " + t("header.exportJson"), { onSelect: closeThen(() => this.host.onExport("json")) }),
           row(t("header.backup"), { onSelect: closeThen(() => this.host.onBackupView()) }),
           row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
-        ]),
-        ...(this.host.onSyncSettings ? [group(t("settings.sync"), [
-          row(t("settings.syncCards"), {
-            value: ({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[this.host.syncStatusColor?.() || "gray"],
-            onSelect: closeThen(() => this.host.onSyncSettings?.()),
+          // 邮件备份并入数据组一行（与扩展设置对齐，不单独成组）
+          row(t("settings.mail"), {
+            subtitle: t("header.exportMail"),
+            onSelect: closeThen(() => this.host.onExport("mail")),
           }),
-        ])] : []),
-        group(t("settings.mail"), [
-          row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
         ]),
         group(t("settings.about"), [
           row(t("settings.version"), {

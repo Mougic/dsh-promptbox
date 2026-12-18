@@ -41,7 +41,7 @@ const syncBase = {
   hasGithubToken: false,
 };
 
-test("设置五组顺序：通用/数据/同步/邮件备份/关于；外观站点在通用内、邮件不在数据内", () => {
+test("设置结构（v3.5.1）：同步卡置顶/通用/数据/关于，邮件并入数据、站点折叠归通用", () => {
   const html = settingsHtml({
     locale: "zh",
     snapshots: [],
@@ -49,24 +49,24 @@ test("设置五组顺序：通用/数据/同步/邮件备份/关于；外观站�
     customSites: [],
     sync: syncBase,
   });
-  const order = ["general", "data", "sync", "mail", "about"].map((g) =>
+  const order = ["sync", "general", "data", "about"].map((g) =>
     html.indexOf(`data-setting-group="${g}"`),
   );
-  assert.ok(order.every((i) => i >= 0), "五组齐全");
-  assert.deepEqual([...order].sort((a, b) => a - b), order, "五组顺序正确");
-  const general = html.slice(order[0], order[1]);
-  assert.ok(general.includes("外观") && general.includes("站点"), "外观/站点子标题归通用");
-  assert.ok(general.includes('data-action="toggle-site"'), "站点开关归通用");
-  const data = html.slice(order[1], order[2]);
+  assert.ok(order.every((i) => i >= 0), "四组齐全");
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "同步置顶顺序正确");
+  assert.ok(!html.includes('data-setting-group="mail"'), "邮件不再单独成组");
+  const general = html.slice(order[1], order[2]);
+  assert.ok(general.includes("站点"), "站点归通用");
+  assert.ok(general.includes('data-action="toggle-site"'), "站点开关归通用（折叠区内）");
+  assert.ok(general.includes('data-fold-body="sites"'), "站点折叠");
+  const data = html.slice(order[2], order[3]);
   assert.ok(data.includes('data-action="import"') && data.includes('data-action="backup-now"'));
-  assert.ok(data.includes('data-action="clear-user-cards"'), "危险操作归数据");
-  assert.ok(!data.includes('data-action="mail-export"'), "邮件入口不在数据组");
-  const sync = html.slice(order[2], order[3]);
+  assert.ok(data.includes('data-action="clear-user-cards"'), "危险操作归数据（折叠区内）");
+  assert.ok(data.includes('data-action="mail-export"'), "邮件入口并入数据组");
+  const sync = html.slice(order[0], order[1]);
   assert.ok(sync.includes('data-action="sync-pair"') && sync.includes('data-action="sync-github-toggle"'));
-  const mail = html.slice(order[3], order[4]);
-  assert.ok(mail.includes('data-action="mail-export"'), "邮件备份组放 mail-export");
-  const about = html.slice(order[4]);
-  assert.ok(about.includes("3.5.0") && about.includes("releases"), "关于组放版本/链接");
+  const about = html.slice(order[3]);
+  assert.ok(about.includes("3.5.1") && about.includes("releases"), "关于组放版本/链接");
 });
 
 test("设置搜索：搜索框在场、行带 data-search、匹配为多词 AND", () => {

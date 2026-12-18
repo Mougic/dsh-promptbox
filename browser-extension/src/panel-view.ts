@@ -43,7 +43,7 @@ export const RELEASES_URL = "https://github.com/Mougic/dsh-promptbox/releases";
 export const STANDALONE_REPO_URL = "https://github.com/Mougic/promptbox-browser";
 export const ORIGINAL_REPO_URL = "https://github.com/Mougic/dsh-promptbox";
 /** 关于页展示版本（与本轮面板功能对应；manifest/package 版本由发版流程统一升） */
-export const PANEL_VERSION = "3.5.0";
+export const PANEL_VERSION = "3.5.1";
 
 // ---------- SVG 线性图标（替 emoji/文字，currentColor 跟随主题） ----------
 const ICON_PATHS: Record<string, string> = {
@@ -638,7 +638,11 @@ export interface SettingsOpts extends ViewOpts {
     githubOwner: string;
     githubRepo: string;
     hasGithubToken: boolean;
+    /** 上次成功同步时间（ms，0=从未） */
+    lastSyncAt?: number;
   };
+  /** 已展开的折叠区 id（重渲染/重开设置保留，v3.5.1） */
+  expandedFolds?: string[];
 }
 
 /**
@@ -686,23 +690,102 @@ export function syncDisplayState(
   };
 }
 
+/** 设置搜索的纯逻辑模型（panel.ts 从 DOM 建模后调用，可单测/属性测） */
+export interface SettingsSearchItemModel {
+  key: string;
+  group: string;
+  /** 所属折叠区 id（折叠体内项） */
+  fold?: string;
+  /** 本项是某折叠区的折叠头 */
+  foldHead?: string;
+  haystack: string;
+}
+
 /**
- * 设置 sheet 五组（与 DSH 对齐，每项只出现一次）：
- * 通用（语言/开关 + 外观、站点子标题）/ 数据（导入导出/备份/危险操作）/
- * 同步（配对 + GitHub 备份）/ 邮件备份（mail-export）/ 关于（版本/链接）。
- * 顶部搜索框过滤设置行：每行带 data-search 双语关键词，组标题命中则整组显示，
- * 组内全隐藏时组标题一并隐藏（过滤逻辑在 panel.ts，匹配判定见 settingsItemMatches）。
+ * 设置搜索计划：命中折叠体内项时自动展开该折叠区并高亮命中项；
+ * 折叠头/组标题命中则整区/整组显示。空查询全显示、不强制展开
+ * （调用方据此恢复用户原折叠状态）。
+ */
+export function planSettingsSearch(
+  items: SettingsSearchItemModel[],
+  query: string,
+  groupTitles: Record<string, string>,
+): { visible: string[]; expandedFolds: string[]; highlighted: string[] } {
+  const q = String(query || "").trim();
+  if (!q) {
+    return { visible: items.map((i) => i.key), expandedFolds: [], highlighted: [] };
+  }
+  const groupMatch = new Map<string, boolean>();
+  for (const item of items) {
+    if (!groupMatch.has(item.group)) {
+      groupMatch.set(item.group, settingsItemMatches(q, groupTitles[item.group] || ""));
+    }
+  }
+  const direct = new Map<string, boolean>();
+  for (const item of items) direct.set(item.key, settingsItemMatches(q, item.haystack));
+  const foldHeadHit = new Set<string>();
+  for (const item of items) {
+    if (item.foldHead && (direct.get(item.key) || groupMatch.get(item.group))) {
+      foldHeadHit.add(item.foldHead);
+    }
+  }
+  const visible = new Set<string>();
+  const expanded = new Set<string>();
+  for (const item of items) {
+    const show = Boolean(
+      direct.get(item.key)
+      || groupMatch.get(item.group)
+      || (item.fold && foldHeadHit.has(item.fold)),
+    );
+    if (show) {
+      visible.add(item.key);
+      if (item.fold) expanded.add(item.fold);
+    }
+  }
+  // 折叠体内有可见项时折叠头必须可见（否则展开了也找不到入口）
+  for (const item of items) {
+    if (item.foldHead && expanded.has(item.foldHead)) visible.add(item.key);
+  }
+  return {
+    visible: items.filter((i) => visible.has(i.key)).map((i) => i.key),
+    expandedFolds: [...expanded],
+    highlighted: items.filter((i) => direct.get(i.key) && !i.foldHead).map((i) => i.key),
+  };
+}
+
+/**
+ * 设置 sheet（v3.5.1 简化：同步卡置顶 + 通用/数据/关于，邮件并入数据）：
+ * 一级 ≤15 行（默认态），低频项折叠（站点/快照/高级/危险区），
+ * GitHub 输入框开关开才展开，DSH 地址默认藏高级、非默认才显一级；
+ * 说明文字收副标题/折叠区。功能不删，搜索命中折叠项自动展开高亮
+ * （planSettingsSearch + panel.ts applySettingsSearch）。
  */
 export function settingsHtml(opts: SettingsOpts = {}): string {
   const locale = localeOf(opts);
   const t = panelT(locale);
   const snapshots = opts.snapshots || [];
-  const item = (keywords: string, html: string) =>
-    `<div class="pb-setting-item" data-setting-item data-search="${escapeHtml(keywords.toLowerCase())}">${html}</div>`;
+  const expanded = new Set(opts.expandedFolds || []);
+  const item = (
+    keywords: string,
+    html: string,
+    o: { level?: number; fold?: string; foldHead?: string } = {},
+  ) =>
+    `<div class="pb-setting-item" data-setting-item data-level="${o.level || 1}"${
+      o.fold ? ` data-fold-parent="${o.fold}"` : ""
+    }${o.foldHead ? ` data-fold-head="${o.foldHead}"` : ""} data-search="${escapeHtml(keywords.toLowerCase())}">${html}</div>`;
   const group = (id: string, title: string, itemsHtml: string) =>
     `<section class="pb-setting-group" data-setting-group="${id}"><div class="pb-setting-section" data-setting-group-title>${escapeHtml(title)}</div>${itemsHtml}</section>`;
-  const subTitle = (keywords: string, title: string) =>
-    item(keywords, `<div class="pb-setting-subtitle">${escapeHtml(title)}</div>`);
+  const fold = (id: string, keywords: string, label: string, value: string, bodyHtml: string) =>
+    item(
+      keywords,
+      `<button class="pb-setting-row pb-fold-head" data-action="toggle-fold" data-id="${id}" aria-expanded="${expanded.has(id)}">
+        <span class="pb-setting-label">${escapeHtml(label)}</span>
+        ${value ? `<span class="pb-setting-value">${escapeHtml(value)}</span>` : ""}
+        <span class="pb-fold-chevron" aria-hidden="true">›</span>
+      </button>`,
+      { foldHead: id },
+    ) + `<div class="pb-fold-body" data-fold-body="${id}"${expanded.has(id) ? "" : " hidden"}>${bodyHtml}</div>`;
+  const sub = (text: string) => `<div class="pb-setting-sub">${escapeHtml(text)}</div>`;
   const snapshotRows = snapshots.length
     ? snapshots
         .map(
@@ -714,10 +797,11 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
             <button class="pb-btn" data-action="backup-export-json" data-id="${escapeHtml(s.id)}">JSON</button>
             <button class="pb-btn danger" data-action="backup-delete" data-id="${escapeHtml(s.id)}">${escapeHtml(t("delete"))}</button>
           </div>`,
+            { level: 2, fold: "snapshots" },
           ),
         )
         .join("")
-    : item("备份 快照 backup snapshot", `<div class="pb-note">${escapeHtml(t("backupEmpty"))}</div>`);
+    : item("备份 快照 backup snapshot", sub(t("backupEmpty")), { level: 2, fold: "snapshots" });
   const langOption = (value: PanelLocale, label: string) =>
     `<button class="pb-segment${locale === value ? " is-active" : ""}" data-action="set-locale" data-locale="${value}" aria-pressed="${locale === value}">${escapeHtml(label)}</button>`;
   // 开关一眼可辨：开关旁固定状态词（开/关、On/Off），不只靠颜色/ knob 位置
@@ -726,7 +810,8 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
   const entryMode = opts.entryMode === "icon-only" ? "icon-only" : "icon-text";
   const entryOption = (value: string, label: string) =>
     `<button class="pb-segment${entryMode === value ? " is-active" : ""}" data-action="set-entry-mode" data-mode="${value}" aria-pressed="${entryMode === value}">${escapeHtml(label)}</button>`;
-  const siteRows = (opts.sites || [])
+  const sites = opts.sites || [];
+  const siteRows = sites
     .map(
       (site) => item(
         `站点 site ${site.name}`,
@@ -734,6 +819,7 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
         <span class="pb-setting-label">${escapeHtml(site.name)}</span>
         ${switchHtml("toggle-site", site.enabled, site.name, site.id)}
       </div>`,
+        { level: 2, fold: "sites" },
       ),
     )
     .join("");
@@ -745,24 +831,107 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
         <span class="pb-setting-label">${escapeHtml(host)}</span>
         <button class="pb-btn danger" data-action="remove-custom-site" data-id="${escapeHtml(host)}">${escapeHtml(t("removeSite"))}</button>
       </div>`,
+        { level: 2, fold: "sites" },
       ),
     )
     .join("");
   const syncState = syncDisplayState(opts.sync, locale);
+  const paired = Boolean(opts.sync?.paired);
+  const githubEnabled = Boolean(opts.sync?.githubEnabled);
+  const dshBaseUrl = opts.sync?.dshBaseUrl || "http://127.0.0.1:3080";
+  const addressNonDefault = dshBaseUrl.replace(/\/+$/, "") !== "http://127.0.0.1:3080";
+  const addressItem = (level: number, foldId?: string) => item(
+    "dsh 地址 address 本地 local 同步 sync 高级 advanced",
+    `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("dshAddressLabel"))}</span>
+      <input class="pb-custom-host" id="pb-sync-base" value="${escapeHtml(dshBaseUrl)}" placeholder="http://127.0.0.1:3080" aria-label="${escapeHtml(t("dshAddressLabel"))}">
+    </div>`,
+    { level, fold: foldId },
+  );
+  const pairItem = (level: number, foldId?: string) => item(
+    "配对 pair dsh 本地 local 同步 sync 配对码 code",
+    `<div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-code" value="" placeholder="${escapeHtml(t("pairCodePlaceholder"))}" aria-label="${escapeHtml(t("pairCodePlaceholder"))}">
+      <button class="pb-btn primary" data-action="sync-pair">${escapeHtml(paired ? t("rePairAction") : t("pairAction"))}</button>
+    </div>`,
+    { level, fold: foldId },
+  );
+
+  const sync = group(
+    "sync",
+    t("syncSection"),
+    item(
+      "同步 sync 状态 status 配对 pair",
+      `<div class="pb-setting-row"><span class="pb-setting-label" data-sync-status>${({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[syncState.color]} ${escapeHtml(syncState.message)}</span></div>
+    ${sub(locale === "en" ? "Cards only — no settings sync. Your data stays yours; sync needs no server of ours." : "只同步卡片内容，不同步设置。数据在你自己手里，同步不用我的服务器。")}`,
+    ) +
+      (addressNonDefault ? addressItem(1) : "") +
+      (paired
+        ? item(
+            "同步 sync 立即 now 本地 local",
+            `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(opts.sync?.lastSyncAt ? t("lastSyncAt", { time: formatTime(opts.sync.lastSyncAt, locale) }) : t("neverSynced"))}</span>
+      <button class="pb-btn primary" data-action="sync-now">${escapeHtml(t("syncNow"))}</button>
+    </div>`,
+          )
+        : pairItem(1)) +
+      item(
+        "github 备份 backup 私有 private token 用户 仓库 owner repo",
+        `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("githubBackupLabel"))}</span>
+      ${switchHtml("sync-github-toggle", githubEnabled, "GitHub")}
+    </div>
+    ${sub(locale === "en" ? "Optional, off by default. Token stays on this device only." : "可选，默认关。Token 只存本机，绝不进同步数据。")}`,
+      ) +
+      (githubEnabled
+        ? item(
+            "github 用户 仓库 owner repo 私有 private",
+            `<div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-gh-owner" value="${escapeHtml(opts.sync?.githubOwner || "")}" placeholder="${locale === "en" ? "GitHub user" : "GitHub 用户名"}" aria-label="GitHub owner">
+      <input class="pb-custom-host" id="pb-sync-gh-repo" value="${escapeHtml(opts.sync?.githubRepo || "")}" placeholder="${locale === "en" ? "Private repo" : "私有仓库名"}" aria-label="GitHub repo">
+    </div>`,
+          ) +
+          item(
+            "github token 令牌 保存 save 备份 backup",
+            `<div class="pb-setting-row">
+      <input class="pb-custom-host" id="pb-sync-gh-token" type="password" value="" placeholder="${opts.sync?.hasGithubToken ? (locale === "en" ? "Token saved (leave blank to keep)" : "Token 已保存（留空不改）") : "GitHub Token"}" aria-label="GitHub Token">
+      <button class="pb-btn" data-action="sync-github-save">${locale === "en" ? "Save & back up" : "保存并立即备份"}</button>
+    </div>`,
+          )
+        : "") +
+      fold(
+        "sync-advanced",
+        "高级 advanced 同步 sync 诊断 diagnostic 地址 address 解除配对 unpair",
+        t("advancedSection"),
+        "",
+        (addressNonDefault ? "" : addressItem(2, "sync-advanced")) +
+          (paired ? pairItem(2, "sync-advanced") : "") +
+          item(
+            "同步 诊断 diagnostic 复制 copy 排查",
+            `<div class="pb-setting-actions">
+      <button class="pb-btn" data-action="sync-copy-diagnostic">${escapeHtml(t("copyDiagnostic"))}</button>
+      ${paired ? `<button class="pb-btn danger" data-action="sync-unpair">${escapeHtml(t("unpair"))}</button>` : ""}
+    </div>`,
+            { level: 2, fold: "sync-advanced" },
+          ),
+      ),
+  );
 
   const general = group(
     "general",
     t("generalSection"),
     item(
       "语言 language 中文 english",
-      `<div class="pb-note">${escapeHtml(t("language"))}</div>
-    <div class="pb-segmented">${langOption("zh", t("langZh"))}${langOption("en", t("langEn"))}</div>`,
+      `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("language"))}</span>
+      <div class="pb-segmented">${langOption("zh", t("langZh"))}${langOption("en", t("langEn"))}</div>
+    </div>`,
     ) +
       item(
-        "收藏夹 bookmarks 隐藏 hide",
+        "外观 入口 形态 appearance entry icon 图标 文字",
         `<div class="pb-setting-row">
-      <span class="pb-setting-label">${escapeHtml(t("hideBookmarks"))}</span>
-      ${switchHtml("toggle-bookmarks-hidden", Boolean(opts.bookmarksHidden), t("hideBookmarks"))}
+      <span class="pb-setting-label">${escapeHtml(t("entryModeLabel"))}</span>
+      <div class="pb-segmented">${entryOption("icon-text", t("entryIconText"))}${entryOption("icon-only", t("entryIconOnly"))}</div>
     </div>`,
       ) +
       item(
@@ -771,41 +940,60 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
       <span class="pb-setting-label">${escapeHtml(t("closeOnOutside"))}</span>
       ${switchHtml("toggle-close-outside", opts.closeOnOutside !== false, t("closeOnOutside"))}
     </div>
-    <div class="pb-note">${escapeHtml(t("escNote"))}</div>`,
-      ) +
-      subTitle("外观 appearance 入口 entry 深色 dark", t("appearanceSection")) +
-      item(
-        "外观 入口 形态 appearance entry icon 图标 文字",
-        `<div class="pb-note">${escapeHtml(t("entryModeLabel"))}</div>
-    <div class="pb-segmented">${entryOption("icon-text", t("entryIconText"))}${entryOption("icon-only", t("entryIconOnly"))}</div>`,
+    ${sub(t("escNote"))}`,
       ) +
       item(
-        "外观 入口 位置 重置 appearance entry position reset",
-        `<div class="pb-setting-actions">
-      <button class="pb-btn" data-action="reset-entry-position">${escapeHtml(t("resetEntryPosition"))}</button>
+        "收藏夹 bookmarks 隐藏 hide",
+        `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("hideBookmarks"))}</span>
+      ${switchHtml("toggle-bookmarks-hidden", Boolean(opts.bookmarksHidden), t("hideBookmarks"))}
     </div>`,
       ) +
-      item("深色 dark 外观 appearance", `<div class="pb-note">${escapeHtml(t("darkFollowNote"))}</div>`) +
-      subTitle("站点 sites 网站 website 域名 domain", t("sitesSection")) +
-      siteRows +
-      item(
-        "自定义 站点 域名 custom site domain 授权 authorize",
-        `<div class="pb-note">${escapeHtml(t("customSitesLabel"))}</div>
+      fold(
+        "sites",
+        "站点 sites 网站 website 域名 domain 自定义 custom 授权 authorize",
+        t("sitesSection"),
+        t("sitesEnabled", { on: sites.filter((x) => x.enabled).length, total: sites.length || 7 }),
+        siteRows +
+          item(
+            "自定义 站点 域名 custom site domain 授权 authorize",
+            `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("customSitesLabel"))}</span>
+    </div>
     <div class="pb-setting-row">
       <input class="pb-custom-host" id="pb-custom-host" value="${escapeHtml(opts.prefillCustomHost || "")}" placeholder="${escapeHtml(t("customSitePlaceholder"))}" aria-label="${escapeHtml(t("customSitesLabel"))}">
       <button class="pb-btn primary" data-action="add-custom-site">${escapeHtml(t("addCustomSite"))}</button>
     </div>`,
+            { level: 2, fold: "sites" },
+          ) +
+          customRows +
+          (opts.currentHost
+            ? item(
+                `当前 网站 站点 current site ${opts.currentHost}`,
+                `<div class="pb-setting-actions"><button class="pb-btn" data-action="add-current-site" data-id="${escapeHtml(opts.currentHost)}">${escapeHtml(t("addCurrentSite"))}（${escapeHtml(opts.currentHost)}）</button></div>`,
+                { level: 2, fold: "sites" },
+              )
+            : "") +
+          item(
+            "站点 权限 授权 site permission firefox",
+            sub(`${t("customSiteNote")} ${t("firefoxSiteNote")}`),
+            { level: 2, fold: "sites" },
+          ),
       ) +
-      customRows +
-      (opts.currentHost
-        ? item(
-            `当前 网站 站点 current site ${opts.currentHost}`,
-            `<div class="pb-setting-actions"><button class="pb-btn" data-action="add-current-site" data-id="${escapeHtml(opts.currentHost)}">${escapeHtml(t("addCurrentSite"))}（${escapeHtml(opts.currentHost)}）</button></div>`,
-          )
-        : "") +
-      item(
-        "站点 权限 授权 site permission firefox",
-        `<div class="pb-note">${escapeHtml(t("customSiteNote"))} ${escapeHtml(t("firefoxSiteNote"))}</div>`,
+      fold(
+        "general-advanced",
+        "高级 advanced 外观 appearance 入口 位置 重置 深色 dark 权限 permission",
+        t("advancedSection"),
+        "",
+        item(
+          "外观 入口 位置 重置 appearance entry position reset",
+          `<div class="pb-setting-actions">
+      <button class="pb-btn" data-action="reset-entry-position">${escapeHtml(t("resetEntryPosition"))}</button>
+    </div>`,
+          { level: 2, fold: "general-advanced" },
+        ) +
+          item("深色 dark 外观 appearance", sub(t("darkFollowNote")), { level: 2, fold: "general-advanced" }) +
+          item("权限 permission", sub(t("permissionNote")), { level: 2, fold: "general-advanced" }),
       ),
   );
 
@@ -821,103 +1009,63 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
       <button class="pb-btn" data-action="import-bookmarks">${escapeHtml(t("importBookmarks"))}</button>
     </div>`,
     ) +
-      subTitle("备份 backup 快照 snapshot", t("backupSection")) +
-      snapshotRows +
       item(
-        "备份 backup 立即 now",
-        `<div class="pb-setting-actions">
+        "邮件 mail email 备份 backup 导出 export 发送 send",
+        `<div class="pb-setting-row">
+      <span class="pb-setting-label">${escapeHtml(t("mailSection"))}</span>
+      <button class="pb-btn" data-action="mail-export">${escapeHtml(t("mailExport"))}</button>
+    </div>
+    ${sub(t("mailExportNote"))}`,
+      ) +
+      fold(
+        "snapshots",
+        "备份 backup 快照 snapshot",
+        t("snapshotsLabel", { count: snapshots.length }),
+        "",
+        item(
+          "备份 backup 立即 now",
+          `<div class="pb-setting-actions">
       <button class="pb-btn" data-action="backup-now">${escapeHtml(t("backupNow"))}</button>
     </div>`,
+          { level: 2, fold: "snapshots" },
+        ) + snapshotRows,
       ) +
-      subTitle("危险 danger 清空 clear 重置 reset", t("dangerSection")) +
-      item(
-        "危险 清空 卡片 重置 偏好 danger clear reset",
-        `<div class="pb-setting-actions">
+      fold(
+        "danger",
+        "危险 danger 清空 clear 重置 reset 高级 advanced",
+        t("dangerSection"),
+        "",
+        item(
+          "危险 清空 卡片 重置 偏好 danger clear reset",
+          `<div class="pb-setting-actions">
       <button class="pb-btn danger" data-action="clear-user-cards">${escapeHtml(t("clearUserCards"))}</button>
       <button class="pb-btn danger" data-action="reset-ext-prefs">${escapeHtml(t("resetExtPrefs"))}</button>
     </div>`,
+          { level: 2, fold: "danger" },
+        ),
       ),
-  );
-
-  const sync = group(
-    "sync",
-    t("syncSection"),
-    item(
-      "同步 sync 状态 status 配对 pair",
-      `<div class="pb-note" data-sync-status>${({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[syncState.color]} ${escapeHtml(syncState.message)}</div>
-    <div class="pb-note">${locale === "en" ? "Cards only — no settings sync. Your data stays yours; sync needs no server of ours." : "只同步卡片内容，不同步设置。数据在你自己手里，同步不用我的服务器。"}</div>`,
-    ) +
-      item(
-        "配对 pair dsh 本地 local 同步 sync",
-        `<div class="pb-setting-row">
-      <input class="pb-custom-host" id="pb-sync-base" value="${escapeHtml(opts.sync?.dshBaseUrl || "http://127.0.0.1:3080")}" placeholder="http://127.0.0.1:3080" aria-label="DSH">
-      <input class="pb-custom-host" id="pb-sync-code" value="" placeholder="${locale === "en" ? "Pairing code" : "配对码"}" aria-label="${locale === "en" ? "Pairing code" : "配对码"}">
-      <button class="pb-btn primary" data-action="sync-pair">${opts.sync?.paired ? (locale === "en" ? "Re-pair" : "重新配对") : locale === "en" ? "Pair" : "配对"}</button>
-    </div>
-    <div class="pb-setting-actions">
-      <button class="pb-btn" data-action="sync-now">${locale === "en" ? "Sync now" : "立即同步"}</button>
-    </div>`,
-      ) +
-      item(
-        "github 备份 backup 私有 private token",
-        `<div class="pb-note">${locale === "en" ? "GitHub private backup (optional, off by default). Token stays on this device only." : "GitHub 私有备份（可选，默认关）。Token 只存本机，绝不进同步数据。"}</div>
-    <div class="pb-setting-row">
-      <span class="pb-setting-label">GitHub ${locale === "en" ? "backup" : "备份"}</span>
-      ${switchHtml("sync-github-toggle", Boolean(opts.sync?.githubEnabled), "GitHub")}
-    </div>`,
-      ) +
-      item(
-        "github 用户 仓库 owner repo 私有 private",
-        `<div class="pb-setting-row">
-      <input class="pb-custom-host" id="pb-sync-gh-owner" value="${escapeHtml(opts.sync?.githubOwner || "")}" placeholder="${locale === "en" ? "GitHub user" : "GitHub 用户名"}" aria-label="GitHub owner">
-      <input class="pb-custom-host" id="pb-sync-gh-repo" value="${escapeHtml(opts.sync?.githubRepo || "")}" placeholder="${locale === "en" ? "Private repo" : "私有仓库名"}" aria-label="GitHub repo">
-    </div>`,
-      ) +
-      item(
-        "github token 令牌 保存 save 备份 backup",
-        `<div class="pb-setting-row">
-      <input class="pb-custom-host" id="pb-sync-gh-token" type="password" value="" placeholder="${opts.sync?.hasGithubToken ? (locale === "en" ? "Token saved (leave blank to keep)" : "Token 已保存（留空不改）") : "GitHub Token"}" aria-label="GitHub Token">
-      <button class="pb-btn" data-action="sync-github-save">${locale === "en" ? "Save & back up" : "保存并立即备份"}</button>
-    </div>`,
-      ),
-  );
-
-  const mail = group(
-    "mail",
-    t("mailSection"),
-    item(
-      "邮件 mail email 备份 backup 导出 export 发送 send",
-      `<div class="pb-setting-actions">
-      <button class="pb-btn" data-action="mail-export">${escapeHtml(t("mailExport"))}</button>
-    </div>
-    <div class="pb-note">${escapeHtml(t("mailExportNote"))}</div>`,
-    ),
   );
 
   const about = group(
     "about",
     t("aboutSection"),
     item(
-      "版本 version promptbox",
-      `<div class="pb-setting-row"><span class="pb-setting-label">PromptBox · ${escapeHtml(t("version", { version: opts.version || PANEL_VERSION }))}</span></div>`,
-    ) +
-      item(
-        "github 仓库 repo 更新 update releases 链接 link 图像提示词",
-        `<div class="pb-setting-actions">
+      "版本 version promptbox github 仓库 repo 更新 update releases 链接 link 图像提示词",
+      `<div class="pb-setting-row"><span class="pb-setting-label">PromptBox · ${escapeHtml(t("version", { version: opts.version || PANEL_VERSION }))}</span></div>
+    <div class="pb-setting-actions">
       <a class="pb-btn pb-btn-link" href="${STANDALONE_REPO_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("standaloneRepo"))} ${iconSvg("external", 12)}</a>
       <a class="pb-btn pb-btn-link" href="${ORIGINAL_REPO_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("originalRepo"))} ${iconSvg("external", 12)}</a>
       <a class="pb-btn pb-btn-link" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("checkUpdate"))}</a>
       <a class="pb-btn pb-btn-link" href="${IMAGE_PROMPTS_URL}" target="_blank" rel="noopener noreferrer">${escapeHtml(t("imagePrompts"))} ${iconSvg("external", 12)}</a>
     </div>`,
-      ) +
-      item("权限 permission", `<div class="pb-note">${escapeHtml(t("permissionNote"))}</div>`),
+    ),
   );
 
   return `<div class="pb-sheet" data-sheet="settings">
     ${sheetHeadHtml(escapeHtml(t("settingsTitle")), locale)}
     <div class="pb-settings-search"><input class="pb-settings-search-input" id="pb-settings-search" data-settings-search type="search" value="${escapeHtml(opts.searchQuery || "")}" placeholder="${escapeHtml(t("settingsSearchPlaceholder"))}" aria-label="${escapeHtml(t("settingsSearchPlaceholder"))}"></div>
     <div class="pb-note" data-settings-empty hidden>${escapeHtml(t("settingsSearchEmpty"))}</div>
-    ${general}${data}${sync}${mail}${about}
+    ${sync}${general}${data}${about}
   </div>`;
 }
 

@@ -433,17 +433,34 @@ export function applySyncSnapshot(state: State, snap: SyncSnapshot): { changed: 
  * （如 "network"、"invalid-remote"、"invalid-local"）。
  */
 export function syncFailureMessage(stage: SyncStage, code?: number | string): string {
-  // code 兼容 UI 层传来的字符串码（UNREACHABLE / HTTP_500 / NOT_PAIRED 等）
+  // code 为内部错误码字符串（CONNECTION_REFUSED / BAD_PAIR_CODE / HTTP_500 等）或 HTTP 状态码。
+  // v3.5.1 起按真实原因分类，不再一律报「连不上、确认 DSH 已打开」误导排查。
   const httpMatch = typeof code === "string" ? /^HTTP_(\d{3})$/.exec(code) : null;
   const status = typeof code === "number" ? code : httpMatch ? Number(httpMatch[1]) : undefined;
   const suffix = status !== undefined ? `（HTTP ${status}）` : "";
 
-  if (code === "UNREACHABLE") {
-    return stage === "connect"
-      ? "连接同步服务失败：对方未开启或网络不通（DSH 未运行时本地直连不可用），本地卡片照常可用，请确认 DSH 已打开后重试。"
-      : "连接同步服务失败：网络不通或对方未开启，本地卡片未受影响，请稍后重试。";
+  if (code === "BAD_ADDRESS") {
+    return "DSH 地址格式不正确：请填本机地址，如 http://127.0.0.1:3080（只支持本机 loopback 地址），本地卡片未受影响。";
   }
-  if (code === "ROUTE_NOT_REGISTERED" || status === 404 || status === 405) {
+  if (code === "CONNECTION_REFUSED") {
+    return "连接被拒绝：目标地址没有服务在监听——DSH 可能未打开，或地址端口与 DSH 实际端口不一致。请核对 DSH 地址栏的端口后重试，本地卡片未受影响。";
+  }
+  if (code === "PREFLIGHT_FAILED" || code === "CORS_BLOCKED") {
+    return "浏览器预检（CORS）被拦截：请求没被 DSH 接受，与配对码、DSH 是否打开无关。请把扩展更新到最新版后重试（新版同步经扩展后台发送）；仍失败请复制同步诊断反馈。";
+  }
+  if (code === "FORBIDDEN_ORIGIN") {
+    return "DSH 拒绝了请求来源（Origin 不在扩展白名单）：请把扩展更新到最新版后重试；仍失败请复制同步诊断反馈，本地卡片未受影响。";
+  }
+  if (code === "BACKGROUND_UNAVAILABLE") {
+    return "扩展后台未响应：请在浏览器扩展管理页重新加载 PromptBox 扩展后重试，本地卡片未受影响。";
+  }
+  if (code === "BAD_PAIR_CODE") {
+    return "配对码错误或已过期：请在 DSH 设置里重新生成配对码（5 分钟内有效），再填到扩展里配对。";
+  }
+  if (code === "BAD_TOKEN") {
+    return "配对令牌已失效：可能已重新配对或被重置，请在 DSH 重新生成配对码、完成配对后再同步。";
+  }
+  if (code === "ROUTE_NOT_REGISTERED" || status === 405) {
     return "DSH 本地同步路由未注册：请重启 DSH 后重试（与 GitHub、Token、邮箱配置无关），本地卡片未受影响。";
   }
   if (code === "NOT_PAIRED") {

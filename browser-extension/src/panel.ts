@@ -23,8 +23,13 @@ import {
   type VarMemoryStorage,
 } from "../../src/client/logic.ts";
 import { loadUI, saveUI } from "../../src/core/prefs.ts";
-import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor } from "../../src/core/sync-prefs.ts";
-import { exchangePairCode, runExtLocalSync, runGithubSync } from "../../src/core/sync-client.ts";
+import { buildSyncDiagnostic, ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor } from "../../src/core/sync-prefs.ts";
+import { syncFailureMessage } from "../../src/core/sync.ts";
+import {
+  exchangePairCode, recordSyncRound, runExtLocalSync, runGithubSync, validateDshBaseUrl,
+  type SyncRunResult,
+} from "../../src/core/sync-client.ts";
+import { createBackgroundFetch, syncOriginType } from "./sync-bridge.ts";
 import { hasSnapshotForMonth, loadSnapshots, removeSnapshot, saveSnapshot } from "../../src/core/backups.ts";
 import { parseBookmarksHtml, planBookmarkImport } from "../../src/core/bookmarks.ts";
 import { polishLocally } from "../../src/core/polish.ts";
@@ -53,8 +58,9 @@ import {
   reorderIds,
   quickStripHtml,
   recentDeletedHtml,
+  PANEL_VERSION,
+  planSettingsSearch,
   settingsHtml,
-  settingsItemMatches,
   sheetDragShouldClose,
   stepReorderIds,
   swipeOutcome,
@@ -288,6 +294,18 @@ const CSS = `
 .pb-switch-wrap { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .pb-switch-state { font-size: 12px; color: var(--pb-faint); min-width: 16px; text-align: right; }
 .pb-switch-state.is-on { color: var(--pb-green); font-weight: 600; }
+.pb-setting-sub { color: var(--pb-faint); font-size: 12px; line-height: 1.5; margin: 2px 0 8px; }
+.pb-setting-value { color: var(--pb-faint); font-size: 12px; flex-shrink: 0; }
+.pb-setting-row .pb-segmented { flex: 0 0 auto; }
+.pb-setting-row .pb-segment { padding: 6px 12px; }
+.pb-fold-head { width: 100%; border: 0; border-bottom: 1px solid var(--pb-border); background: none; cursor: pointer; color: inherit; font: inherit; text-align: left; min-height: 44px; }
+.pb-fold-chevron { color: var(--pb-faint); font-size: 18px; line-height: 1; transition: transform .2s; flex-shrink: 0; }
+.pb-fold-head[aria-expanded="true"] .pb-fold-chevron { transform: rotate(90deg); }
+.pb-fold-body { margin-left: 10px; padding-left: 10px; border-left: 2px solid var(--pb-border); }
+.pb-fold-body[hidden] { display: none; }
+.pb-setting-item.pb-setting-hit { background: var(--pb-accent-soft); border-radius: 8px; }
+.pb-setting-group[data-setting-group="sync"] { border: 1px solid var(--pb-border); border-radius: 12px; padding: 2px 12px 8px; margin-top: 10px; }
+.pb-setting-group[data-setting-group="sync"] .pb-setting-section { margin-top: 10px; }
 .pb-drag-lift { box-shadow: 0 8px 24px rgba(0,0,0,.22) !important; transform: scale(1.02); }
 .pb-drag-source { opacity: .35; }
 .pb-drag-ghost { position: fixed; z-index: 2147483647; pointer-events: none; opacity: .92; box-shadow: 0 12px 32px rgba(0,0,0,.3); margin: 0 !important; }
@@ -468,6 +486,8 @@ export function createPanel(
   let sheetStack: SheetStackEntry[] = [];
   let pendingSheetRestore: SheetStackEntry | null = null;
   let settingsQuery = "";
+  // 设置折叠区展开状态（实例内保留：重渲染/重开设置不丢，Esc 不退折叠）
+  const expandedFolds = new Set<string>();
   function openSheet(next: Sheet): void {
     // 压栈时连草稿/未保存基线一起存，退回子页时原样恢复（不丢未保存编辑）
     const from: SheetStackEntry = {
@@ -491,24 +511,36 @@ export function createPanel(
   let extPrefs: ExtPrefs = loadExtPrefs(prefsStorage);
   // v3.4 卡片同步本机偏好（配对令牌/GitHub Token 只存本机，不进同步快照）
   const syncPrefs = ensureDeviceId(prefsStorage, loadSyncPrefs(prefsStorage), "ext");
+  // 同步 fetch 一律经 background 中转（扩展 Origin），content script 不直发：
+  // 直发时 Origin 是网页域名，会被 DSH host 白名单拒（v3.5.1 根因修复）
+  const syncFetch = createBackgroundFetch();
   let syncRunning = false;
   const runSyncRound = async (manual: boolean): Promise<void> => {
     if (syncRunning) return;
     syncRunning = true;
-    const messages: string[] = [];
+    const results: SyncRunResult[] = [];
     try {
       if (syncPrefs.pairToken) {
-        const r = await runExtLocalSync({ store, storage: prefsStorage, prefs: syncPrefs });
-        messages.push(r.message);
+        results.push(await runExtLocalSync({
+          store, storage: prefsStorage, prefs: syncPrefs, fetchFn: syncFetch,
+        }));
       }
       if (syncPrefs.githubEnabled) {
-        const r = await runGithubSync({ store, storage: prefsStorage, prefs: syncPrefs });
-        messages.push(r.message);
+        results.push(await runGithubSync({
+          store, storage: prefsStorage, prefs: syncPrefs, fetchFn: syncFetch,
+        }));
       }
+      // 任一通道失败整体记 error，防后跑的成功通道把状态刷成假绿
+      recordSyncRound(prefsStorage, syncPrefs, results);
     } finally {
       syncRunning = false;
     }
-    if (manual) toast(messages.join("；") || "尚未配对，先在 DSH 设置里生成配对码", !syncPrefs.pairToken && !syncPrefs.githubEnabled);
+    if (manual) {
+      toast(
+        results.map((r) => r.message).join("；") || "尚未配对，先在 DSH 设置里生成配对码",
+        !results.length || results.some((r) => !r.ok),
+      );
+    }
     render();
   };
   // 打开面板时自动对账一轮（DSH 未开则记状态点，本地缓存照常可用，不弹窗）
@@ -1003,24 +1035,49 @@ export function createPanel(
     return false; // close-panel：交宿主关闭（状态保留在实例内）
   }
 
-  /** 设置搜索过滤：行不匹配隐藏，组标题命中整组显示，组内全隐藏时藏组标题 */
+  /**
+   * 设置搜索过滤：命中折叠体内项自动展开该区并高亮；清空搜索恢复
+   * 用户原折叠状态。判定走 planSettingsSearch 纯逻辑，这里只落 DOM。
+   */
   function applySettingsSearch(query: string): void {
-    let anyVisible = false;
+    const itemEls = [...shadow.querySelectorAll<HTMLElement>("[data-setting-item]")];
+    const groupTitles: Record<string, string> = {};
     shadow.querySelectorAll<HTMLElement>("[data-setting-group]").forEach((groupEl) => {
-      const title = groupEl.querySelector("[data-setting-group-title]")?.textContent || "";
-      const groupMatch = settingsItemMatches(query, title);
-      let visible = 0;
-      groupEl.querySelectorAll<HTMLElement>("[data-setting-item]").forEach((itemEl) => {
-        const haystack = `${itemEl.dataset.search || ""} ${itemEl.textContent || ""}`;
-        const show = groupMatch || settingsItemMatches(query, haystack);
-        itemEl.hidden = !show;
-        if (show) visible++;
-      });
-      groupEl.hidden = visible === 0;
-      if (visible) anyVisible = true;
+      groupTitles[groupEl.dataset.settingGroup || ""] =
+        groupEl.querySelector("[data-setting-group-title]")?.textContent || "";
+    });
+    const plan = planSettingsSearch(
+      itemEls.map((itemEl, i) => ({
+        key: String(i),
+        group: itemEl.closest<HTMLElement>("[data-setting-group]")?.dataset.settingGroup || "",
+        fold: itemEl.dataset.foldParent || undefined,
+        foldHead: itemEl.dataset.foldHead || undefined,
+        haystack: `${itemEl.dataset.search || ""} ${itemEl.textContent || ""}`,
+      })),
+      query,
+      groupTitles,
+    );
+    const visible = new Set(plan.visible);
+    const highlighted = new Set(plan.highlighted);
+    const searching = Boolean(query.trim());
+    itemEls.forEach((itemEl, i) => {
+      itemEl.hidden = !visible.has(String(i));
+      itemEl.classList.toggle("pb-setting-hit", highlighted.has(String(i)));
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-fold-body]").forEach((bodyEl) => {
+      const id = bodyEl.dataset.foldBody || "";
+      bodyEl.hidden = searching ? !plan.expandedFolds.includes(id) : !expandedFolds.has(id);
+      const head = shadow.querySelector<HTMLElement>(
+        `[data-action="toggle-fold"][data-id="${id}"]`,
+      );
+      head?.setAttribute("aria-expanded", String(!bodyEl.hidden));
+    });
+    shadow.querySelectorAll<HTMLElement>("[data-setting-group]").forEach((groupEl) => {
+      groupEl.hidden = ![...groupEl.querySelectorAll<HTMLElement>("[data-setting-item]")]
+        .some((itemEl) => !itemEl.hidden);
     });
     const emptyEl = shadow.querySelector<HTMLElement>("[data-settings-empty]");
-    if (emptyEl) emptyEl.hidden = anyVisible || !query.trim();
+    if (emptyEl) emptyEl.hidden = visible.size > 0 || !searching;
   }
 
   function renderInner(): void {
@@ -1103,6 +1160,7 @@ export function createPanel(
       body.innerHTML = settingsHtml({
         locale,
         searchQuery: settingsQuery,
+        expandedFolds: [...expandedFolds],
         bookmarksHidden: Boolean(ui.bookmarksHidden),
         snapshots: loadSnapshots(prefsStorage).map((s) => ({ id: s.id, at: s.at })),
         closeOnOutside: extPrefs.closeOnOutside,
@@ -1124,6 +1182,7 @@ export function createPanel(
           githubOwner: syncPrefs.githubOwner,
           githubRepo: syncPrefs.githubRepo,
           hasGithubToken: Boolean(syncPrefs.githubToken),
+          lastSyncAt: syncPrefs.lastSyncAt,
         },
       });
       if (settingsQuery) applySettingsSearch(settingsQuery);
@@ -1505,22 +1564,76 @@ export function createPanel(
         openSheet({ kind: "settings" });
         render();
         break;
+      case "toggle-fold": {
+        // 折叠展开不进 sheet 导航栈，Esc 仍逐级退（菜单→子界面→面板）
+        const foldId = id;
+        const bodyEl = shadow.querySelector<HTMLElement>(`[data-fold-body="${foldId}"]`);
+        if (bodyEl) {
+          bodyEl.hidden = !bodyEl.hidden;
+          if (bodyEl.hidden) expandedFolds.delete(foldId);
+          else expandedFolds.add(foldId);
+          target.setAttribute("aria-expanded", String(!bodyEl.hidden));
+        }
+        break;
+      }
       case "sync-pair": {
-        const base = (shadow.querySelector("#pb-sync-base") as HTMLInputElement)?.value.trim();
+        const baseRaw = (shadow.querySelector("#pb-sync-base") as HTMLInputElement)?.value.trim();
         const code = (shadow.querySelector("#pb-sync-code") as HTMLInputElement)?.value.trim();
-        if (base) syncPrefs.dshBaseUrl = base.replace(/\/+$/, "");
+        if (baseRaw) {
+          const base = validateDshBaseUrl(baseRaw);
+          if (!base) { toast(`配对失败：${syncFailureMessage("connect", "BAD_ADDRESS")}`, true); break; }
+          syncPrefs.dshBaseUrl = base;
+        }
         if (!code) { toast("先在 DSH 设置里生成配对码，再填到这里", true); break; }
         void (async () => {
           try {
-            syncPrefs.pairToken = await exchangePairCode({ prefs: syncPrefs, code });
+            syncPrefs.pairToken = await exchangePairCode({
+              prefs: syncPrefs, code, fetchFn: syncFetch,
+            });
             syncPrefs.localEnabled = true;
+            syncPrefs.lastErrorCode = "";
+            syncPrefs.lastErrorStage = "";
+            syncPrefs.lastHttpStatus = 0;
             saveSyncPrefs(prefsStorage, syncPrefs);
             toast("配对成功，正在同步…");
             await runSyncRound(true);
           } catch (e: any) {
-            toast(`配对失败：${String(e?.message || "UNKNOWN")}（确认 DSH 已打开且地址正确）`, true);
+            // 按真实原因分类文案（连接拒绝/预检/路由/配对码错各异），并记状态供诊断
+            const errCode = String(e?.message || "UNKNOWN");
+            const message = syncFailureMessage(e?.stage || "auth", errCode);
+            syncPrefs.lastStatus = "error";
+            syncPrefs.lastMessage = message;
+            syncPrefs.lastErrorCode = errCode;
+            syncPrefs.lastErrorStage = e?.stage || "auth";
+            syncPrefs.lastHttpStatus = Number(e?.httpStatus || 0);
+            saveSyncPrefs(prefsStorage, syncPrefs);
+            toast(`配对失败：${message}`, true);
+            render();
           }
         })();
+        break;
+      }
+      case "sync-unpair": {
+        if (!window.confirm(tr("confirmUnpair"))) break;
+        syncPrefs.pairToken = "";
+        syncPrefs.lastStatus = syncPrefs.githubEnabled ? syncPrefs.lastStatus : "idle";
+        syncPrefs.lastMessage = "";
+        syncPrefs.lastErrorCode = "";
+        syncPrefs.lastErrorStage = "";
+        syncPrefs.lastHttpStatus = 0;
+        saveSyncPrefs(prefsStorage, syncPrefs);
+        toast(tr("toastUnpaired"));
+        render();
+        break;
+      }
+      case "sync-copy-diagnostic": {
+        void copyText(
+          buildSyncDiagnostic(syncPrefs, {
+            version: PANEL_VERSION,
+            originType: syncOriginType(window.location.protocol),
+          }),
+          tr("toastDiagnosticCopied"),
+        );
         break;
       }
       case "sync-now":
@@ -1924,7 +2037,7 @@ export function createPanel(
         const mailto = buildMailto({
           cardCount: store.state.cards.filter((c: any) => !c.deletedAt).length,
           categoryCount: store.state.categories.length,
-          version: "3.5.0",
+          version: PANEL_VERSION,
           locale,
         });
         window.location.href = mailto;

@@ -5,8 +5,12 @@
 // 2. 自定义站点动态注册同步：启动/安装/权限变化时把 scripting 注册表
 //    与授权列表对齐（未授权零注入）；
 // 3. 消息中转：content 请求打开授权页（permissions.request 需扩展页手势）、
-//    移除自定义站点（撤销权限+注销）、键盘命令 Alt+Shift+P 转发到当前标签页。
-// 不读页面内容、不联网；选区文本由浏览器经菜单事件直接给出。
+//    移除自定义站点（撤销权限+注销）、键盘命令 Alt+Shift+P 转发到当前标签页；
+// 4. 同步网络中转（v3.5.1）：配对/本地同步/GitHub fetch 在 background 执行
+//    （扩展 Origin + host_permissions），面板 content script 不直发——直发时
+//    Origin 是网页域名，会被 DSH host 白名单拒。只中转白名单目标
+//    （loopback 同步路由 / api.github.com contents），见 sync-bridge.ts。
+// 不读页面内容；选区文本由浏览器经菜单事件直接给出。
 import { contextMenusApi, initContextMenus } from "./context-menu.ts";
 import { initExtStore } from "./ext-store.ts";
 import { loadExtPrefs } from "./ext-prefs.ts";
@@ -15,6 +19,7 @@ import {
   removeCustomSitePermission,
   syncCustomScripts,
 } from "./site-permissions.ts";
+import { SYNC_FETCH_MESSAGE, handleSyncFetch } from "./sync-bridge.ts";
 
 const api = contextMenusApi();
 if (api) {
@@ -80,6 +85,13 @@ if (ns) {
       }
       if (message?.type === "promptbox:remove-custom-site" && typeof message.host === "string") {
         void removeCustomSitePermission(message.host).then(() => sendResponse?.({ ok: true }));
+        return true; // 异步响应
+      }
+      if (message?.type === SYNC_FETCH_MESSAGE && message.request) {
+        void handleSyncFetch(message.request).then(
+          (response) => sendResponse?.(response),
+          () => sendResponse?.({ ok: false, code: "BACKGROUND_UNAVAILABLE" }),
+        );
         return true; // 异步响应
       }
       if (message?.type === "promptbox:sync-custom-sites") {
