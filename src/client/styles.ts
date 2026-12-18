@@ -315,6 +315,10 @@ a.pbx-link:hover { text-decoration: underline; }
   border-radius: var(--pbx-r-pill); background: var(--pbx-accent);
 }
 .pbx-card.is-dragging { opacity: 0.5; }
+.pbx-drag-ghost { position: fixed; z-index: 9999; pointer-events: none; opacity: 0.85; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.pbx-rail-item.is-dragging { opacity: 0.5; }
+.pbx-toggle-state { color: var(--pbx-muted, #6e6e73); font-size: 13px; margin-right: 8px; }
+.pbx-settings-search { margin-bottom: 12px; }
 .pbx-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .pbx-card-title {
   display: flex; align-items: center; gap: 6px;

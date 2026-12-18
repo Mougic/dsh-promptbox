@@ -258,8 +258,6 @@ export class Panel {
     }, [header, this.bannerEl, toolbar, body]);
 
     // 拖拽落点：卡片排序 / 跨分类
-    this.listEl.addEventListener("dragover", (ev) => this.onListDragOver(ev));
-    this.listEl.addEventListener("drop", (ev) => this.onListDrop(ev));
     this.listEl.addEventListener("dragleave", (ev) => {
       if (ev.target === this.listEl) this.dropLine.remove();
     });
@@ -638,6 +636,7 @@ export class Panel {
       this.host.store.moveCard(id, cat.id);
       this.render();
     });
+    this.bindCategoryDrag(node, cat);
     return node;
   }
 
@@ -695,6 +694,7 @@ export class Panel {
       const value = node.dataset.tagValue || "";
       const on = value.startsWith("t:") ? tags.includes(value.slice(2)) : value.startsWith("b:") && this.host.ui.badgeFilter === value.slice(2);
       node.classList.toggle("is-selected", on);
+      node.setAttribute("aria-pressed", String(on));
       const check = node.querySelector(".pbx-menu-check");
       if (check) check.replaceChildren(...(on ? [icon("check")] : []));
     });
@@ -726,14 +726,26 @@ export class Panel {
         head.setAttribute("aria-expanded", String(!children.hidden));
       });
       const option = (value: string, label: string) => el("button", {
-        class: "pbx-tag-option", attrs: { type: "button" }, dataset: { tagValue: value },
-        on: { click: () => this.applyTagFilter(value) },
+        class: "pbx-tag-option", attrs: { type: "button", "aria-pressed": "false" }, dataset: { tagValue: value },
+        on: { click: (ev: MouseEvent) => { ev.stopPropagation(); this.applyTagFilter(value); } },
       }, [el("span", { class: "pbx-menu-check" }), el("span", { class: "pbx-menu-label", text: label })]);
       for (const badge of group.badges) children.append(option(`b:${badge}`, this.badgeLabel(badge)));
       for (const tag of group.tags) children.append(option(`t:${tag}`, tag));
       menu.append(el("div", { class: "pbx-tag-section" }, [head, children]));
     }
     if (!groups.length) menu.append(el("div", { class: "pbx-sub pbx-tag-empty", text: this.host.t("tag.empty") }));
+    // 多选不关菜单，点「完成」才关；已选数量实时可见
+    const doneBtn = el("button", {
+      class: "pbx-btn pbx-tag-done", attrs: { type: "button" },
+      on: { click: () => this.closeTagMenu() },
+    });
+    const syncDone = () => {
+      const n = this.selectedTags().length;
+      doneBtn.textContent = n ? `完成（已选 ${n} 个标签）` : "完成";
+    };
+    syncDone();
+    menu.append(doneBtn);
+    menu.addEventListener("click", () => syncDone());
     // 菜单内按下：标记内部按下并阻止按钮抢焦点（click 照常触发），
     // 避免触发器 focusout 在 click 前关菜单（Chromium 焦点移入菜单、Safari 焦点落 body 两种时序都覆盖）；
     // 只拦按钮，菜单滚动条拖动不受影响
@@ -1061,77 +1073,90 @@ export class Panel {
     this.render();
   }
 
+  /**
+   * 卡片长按拖动（pointer 实现）：旧版长按后才设 draggable=true，HTML5 拖拽
+   * 要求 mousedown 时已 draggable，真机拖不动。现长按抬起跟手拖，松手落位：
+   * 拖到左侧分类=归类，拖到列表位置=固定卡排序。右键「移动」为替补入口。
+   */
   private bindLongPressDrag(row: HTMLElement, card: Card): void {
-    let didDrag = false; // #8 区分「真的拖了」与「只是长按后松手」
     row.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0) return;
-      if (this.selection.size) return; // 多选态禁用拖拽
+      if (ev.button !== 0 || this.selection.size) return;
       if ((ev.target as HTMLElement).closest("button, .pbx-badge, .pbx-link")) return;
-      didDrag = false;
-      if (this.pressTimer !== null) window.clearTimeout(this.pressTimer);
-      this.pressTimer = window.setTimeout(() => {
-        this.pressTimer = null;
-        row.setAttribute("draggable", "true");
-        row.classList.add("is-dragging");
+      const startX = ev.clientX, startY = ev.clientY;
+      let dragging = false;
+      let ghost: HTMLElement | null = null;
+      const timer = window.setTimeout(() => {
+        dragging = true;
         this.dragCardId = card.id;
+        row.classList.add("is-dragging");
+        ghost = row.cloneNode(true) as HTMLElement;
+        ghost.className += " pbx-drag-ghost";
+        ghost.style.width = `${row.getBoundingClientRect().width}px`;
+        document.body.append(ghost);
+        moveGhost(startX, startY);
         this.host.toast(this.host.t("drag.hint"));
       }, 320);
-    });
-    const clear = () => {
-      if (this.pressTimer !== null) { window.clearTimeout(this.pressTimer); this.pressTimer = null; }
-      // #8 长按但未拖动就松手：必须还原 draggable，否则后续点击被浏览器当拖拽、卡片点不中
-      if (!didDrag) {
-        row.removeAttribute("draggable");
+      const moveGhost = (x: number, y: number) => {
+        if (ghost) { ghost.style.left = `${x + 12}px`; ghost.style.top = `${y + 12}px`; }
+      };
+      const highlight = (x: number, y: number) => {
+        document.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
+        const rail = document.elementFromPoint(x, y)?.closest<HTMLElement>(".pbx-rail-item[data-cat-id]");
+        if (rail) { rail.classList.add("pbx-drop-tab"); this.dropLine.remove(); return; }
+        const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".pbx-card:not(.is-dragging)"));
+        let placed = false;
+        for (const r of rows) {
+          const rect = r.getBoundingClientRect();
+          if (y < rect.top + rect.height / 2) { this.listEl.insertBefore(this.dropLine, r); placed = true; break; }
+        }
+        if (!placed && rows.length) this.listEl.append(this.dropLine);
+      };
+      const onMove = (mv: PointerEvent) => {
+        if (!dragging) {
+          if (Math.hypot(mv.clientX - startX, mv.clientY - startY) > 8) cleanup();
+          return;
+        }
+        mv.preventDefault();
+        moveGhost(mv.clientX, mv.clientY);
+        highlight(mv.clientX, mv.clientY);
+      };
+      const onUp = (up: PointerEvent) => {
+        const wasDragging = dragging;
+        cleanup();
+        if (!wasDragging) return;
+        this.suppressClickUntil = Date.now() + 400;
+        const rail = document.elementFromPoint(up.clientX, up.clientY)
+          ?.closest<HTMLElement>(".pbx-rail-item[data-cat-id]");
+        const catId = rail?.dataset.catId;
+        const targetCat = catId ? stateOf(this.host).categories.find((c) => c.id === catId) : undefined;
+        if (targetCat && targetCat.builtin !== "all" && targetCat.kind !== "bookmark-folder") {
+          this.host.store.moveCard(card.id, targetCat.id);
+          this.render();
+          return;
+        }
+        this.dropCardAtLine(card.id);
+      };
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onUp, true);
+        document.removeEventListener("pointercancel", cleanup, true);
+        ghost?.remove(); ghost = null;
         row.classList.remove("is-dragging");
+        document.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
         if (this.dragCardId === card.id) this.dragCardId = null;
-      }
-    };
-    row.addEventListener("pointerup", clear);
-    row.addEventListener("pointerleave", clear);
-    row.addEventListener("pointercancel", clear);
-    row.addEventListener("dragstart", (ev) => {
-      didDrag = true;
-      this.dragCardId = card.id;
-      this.suppressClickUntil = Date.now() + 400; // 拖拽结束后的 click 不再触发填入
-      row.classList.add("is-dragging");
-      try { (ev as DragEvent).dataTransfer?.setData("text/plain", card.id); } catch { /* 忽略 */ }
-      (ev as DragEvent).dataTransfer!.effectAllowed = "move";
-    });
-    row.addEventListener("dragend", () => {
-      row.removeAttribute("draggable");
-      row.classList.remove("is-dragging");
-      this.dragCardId = null;
-      this.dropLine.remove();
-      this.listEl.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
-      didDrag = false;
+      };
+      document.addEventListener("pointermove", onMove, true);
+      document.addEventListener("pointerup", onUp, true);
+      document.addEventListener("pointercancel", cleanup, true);
     });
   }
 
-  private onListDragOver(ev: DragEvent): void {
-    if (!this.dragCardId) return;
-    ev.preventDefault();
-    const rows = Array.from(this.listEl.querySelectorAll<HTMLElement>(".pbx-card:not(.is-dragging)"));
-    let placed = false;
-    for (const row of rows) {
-      const rect = row.getBoundingClientRect();
-      if (ev.clientY < rect.top + rect.height / 2) {
-        this.listEl.insertBefore(this.dropLine, row);
-        placed = true;
-        break;
-      }
-    }
-    if (!placed) this.listEl.append(this.dropLine);
-  }
-
-  private onListDrop(ev: DragEvent): void {
-    if (!this.dragCardId) return;
-    ev.preventDefault();
-    const id = this.dragCardId;
-    this.dragCardId = null;
+  /** 按插入线位置落位：固定卡之间重排 order，非固定卡如实提示 */
+  private dropCardAtLine(id: string): void {
     const catId = this.host.ui.activeCategoryId;
-    if (catId === DELETED_VIEW) return;
+    if (catId === DELETED_VIEW) { this.dropLine.remove(); return; }
     const cards = this.currentCards().filter((c) => c.id !== id);
-    // 依据插入线位置推导目标索引
     const next = this.dropLine.nextElementSibling as HTMLElement | null;
     let index = cards.length;
     if (next?.dataset.cardId) {
@@ -1141,7 +1166,6 @@ export class Panel {
     const card = stateOf(this.host).cards.find((c) => c.id === id);
     if (card && card.categoryId !== catId && catId !== ALL_VIEW) this.host.store.moveCard(id, catId);
     if (card?.pinned) {
-      // 只有固定卡可拖动排序：只重排固定卡之间的 order
       const pinnedIds = cards.filter((c) => c.pinned).map((c) => c.id);
       const target = cards[index];
       const at = target?.pinned ? pinnedIds.indexOf(target.id) : pinnedIds.length;
@@ -1152,6 +1176,65 @@ export class Panel {
     }
     this.dropLine.remove();
     this.render();
+  }
+
+  /** 分类长按拖动：只在同级内排序，层级（parentId）永不改变 */
+  private bindCategoryDrag(node: HTMLElement, cat: Category): void {
+    if (cat.builtin === "all" || cat.builtin === "import") return;
+    node.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== 0) return;
+      if ((ev.target as HTMLElement).closest(".pbx-pin, .pbx-rail-expand")) return;
+      const startY = ev.clientY;
+      let dragging = false;
+      const timer = window.setTimeout(() => {
+        dragging = true;
+        node.classList.add("is-dragging");
+        this.host.toast(this.host.t("drag.hint"));
+      }, 320);
+      const onMove = (mv: PointerEvent) => {
+        if (!dragging) {
+          if (Math.abs(mv.clientY - startY) > 8) cleanup();
+          return;
+        }
+        mv.preventDefault();
+        document.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
+        document.elementFromPoint(mv.clientX, mv.clientY)
+          ?.closest<HTMLElement>(".pbx-rail-item[data-cat-id]")?.classList.add("pbx-drop-tab");
+      };
+      const onUp = (up: PointerEvent) => {
+        const wasDragging = dragging;
+        const targetId = document.elementFromPoint(up.clientX, up.clientY)
+          ?.closest<HTMLElement>(".pbx-rail-item[data-cat-id]")?.dataset.catId;
+        cleanup();
+        if (!wasDragging || !targetId || targetId === cat.id) return;
+        this.suppressClickUntil = Date.now() + 400;
+        const siblings = childCategories(
+          stateOf(this.host).categories.filter((c) => c.kind !== "bookmark-folder" && c.builtin !== "all" && c.builtin !== "import"),
+          cat.parentId,
+        );
+        const ids = siblings.map((c) => c.id).filter((id) => id !== cat.id);
+        const at = ids.indexOf(targetId);
+        if (at < 0) return; // 不是同级：不跨层级
+        ids.splice(at, 0, cat.id);
+        ids.forEach((id, i) => {
+          const c = stateOf(this.host).categories.find((x) => x.id === id);
+          if (c) c.order = (i + 1) * 100;
+        });
+        this.host.store.save();
+        this.render();
+      };
+      const cleanup = () => {
+        window.clearTimeout(timer);
+        document.removeEventListener("pointermove", onMove, true);
+        document.removeEventListener("pointerup", onUp, true);
+        document.removeEventListener("pointercancel", cleanup, true);
+        node.classList.remove("is-dragging");
+        document.querySelectorAll(".pbx-drop-tab").forEach((n) => n.classList.remove("pbx-drop-tab"));
+      };
+      document.addEventListener("pointermove", onMove, true);
+      document.addEventListener("pointerup", onUp, true);
+      document.addEventListener("pointercancel", cleanup, true);
+    });
   }
 
   private onCardClick(ev: MouseEvent, card: Card, index: number): void {
@@ -1967,38 +2050,26 @@ export class Panel {
       el("div", { class: "pbx-settings-group-title", text: title }),
       el("div", { class: "pbx-settings-card" }, rows),
     ]);
-    const closeThen = (action: () => void) => () => { overlay.close(); action(); };
+    // 子页叠在设置之上打开：关闭/Esc/取消逐级退回设置，不直接退面板
+    const closeThen = (action: () => void) => () => { action(); };
     const pickLocale = (locale: "zh" | "en") => () => {
       if (this.host.locale === locale && this.host.ui.locale === locale) return;
       this.host.ui.locale = locale;
+      this.host.ui.localeUpdatedAt = Date.now();
       this.host.saveUI();
       overlay.close();
       this.host.onReload();
     };
     const newer = !!this.latestTag && compareVersions(this.latestTag, PLUGIN_VERSION_STRING) > 0;
-    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
-      dialogHead(t("settings.title"), t("edit.close"), () => overlay.close()),
-      el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
-        group(t("settings.language"), [
+    const searchInput = el("input", {
+      class: "pbx-input pbx-settings-search",
+      attrs: { type: "search", placeholder: t("settings.search"), "aria-label": t("settings.search") },
+    }) as HTMLInputElement;
+    const body = el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
+        searchInput,
+        group(t("settings.general"), [
           row(t("settings.languageZh"), { checked: this.host.locale === "zh", onSelect: pickLocale("zh") }),
           row(t("settings.languageEn"), { checked: this.host.locale === "en", onSelect: pickLocale("en") }),
-        ]),
-        group(t("settings.data"), [
-          row(t("header.import"), { onSelect: closeThen(() => this.host.onImport()) }),
-          row(t("bookmarks.import"), { onSelect: closeThen(() => this.host.onImportBookmarks()) }),
-          row(t("header.export") + " · " + t("header.exportMd"), { onSelect: closeThen(() => this.host.onExport("md")) }),
-          row(t("header.export") + " · " + t("header.exportJson"), { onSelect: closeThen(() => this.host.onExport("json")) }),
-          row(t("header.backup"), { onSelect: closeThen(() => this.host.onBackupView()) }),
-          row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
-          row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
-        ]),
-        ...(this.host.onSyncSettings ? [group(t("settings.sync"), [
-          row(t("settings.syncCards"), {
-            value: ({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[this.host.syncStatusColor?.() || "gray"],
-            onSelect: closeThen(() => this.host.onSyncSettings?.()),
-          }),
-        ])] : []),
-        group(t("settings.bookmarks"), [
           row(t("bookmarks.hide"), {
             checked: Boolean(this.host.ui.bookmarksHidden),
             onSelect: () => {
@@ -2010,17 +2081,46 @@ export class Panel {
             },
           }),
         ]),
+        group(t("settings.data"), [
+          row(t("header.import"), { onSelect: closeThen(() => this.host.onImport()) }),
+          row(t("bookmarks.import"), { onSelect: closeThen(() => this.host.onImportBookmarks()) }),
+          row(t("header.export") + " · " + t("header.exportMd"), { onSelect: closeThen(() => this.host.onExport("md")) }),
+          row(t("header.export") + " · " + t("header.exportJson"), { onSelect: closeThen(() => this.host.onExport("json")) }),
+          row(t("header.backup"), { onSelect: closeThen(() => this.host.onBackupView()) }),
+          row(t("update.entry"), { onSelect: closeThen(() => this.host.onSafeUpdate()) }),
+        ]),
+        ...(this.host.onSyncSettings ? [group(t("settings.sync"), [
+          row(t("settings.syncCards"), {
+            value: ({ green: "🟢", yellow: "🟡", red: "🔴", gray: "⚪" } as const)[this.host.syncStatusColor?.() || "gray"],
+            onSelect: closeThen(() => this.host.onSyncSettings?.()),
+          }),
+        ])] : []),
+        group(t("settings.mail"), [
+          row(t("header.exportMail"), { onSelect: closeThen(() => this.host.onExport("mail")) }),
+        ]),
         group(t("settings.about"), [
           row(t("settings.version"), {
-            value: `v${PLUGIN_VERSION_STRING}`,
-            onSelect: () => undefined,
+            value: `v${PLUGIN_VERSION_STRING}` + (newer ? ` · ${t("update.available", { version: this.latestTag as string })}` : ""),
+            onSelect: () => { if (newer) window.open(UPDATE_PAGE, "_blank", "noopener"); },
           }),
-          ...(newer ? [row(t("update.available", { version: this.latestTag as string }), {
-            onSelect: () => window.open(UPDATE_PAGE, "_blank", "noopener"),
-          })] : []),
           row(t("header.help"), { onSelect: closeThen(() => openHelpDialog(t, this.latestTag)) }),
         ]),
-      ]),
+      ]);
+    searchInput.addEventListener("input", () => {
+      const kw = searchInput.value.trim().toLowerCase();
+      body.querySelectorAll<HTMLElement>(".pbx-settings-group").forEach((g) => {
+        let visible = 0;
+        g.querySelectorAll<HTMLElement>(".pbx-settings-row").forEach((r) => {
+          const hit = !kw || (r.textContent || "").toLowerCase().includes(kw);
+          r.style.display = hit ? "" : "none";
+          if (hit) visible += 1;
+        });
+        g.style.display = visible ? "" : "none";
+      });
+    });
+    overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
+      dialogHead(t("settings.title"), t("edit.close"), () => overlay.close()),
+      body,
     ]));
   }
 }

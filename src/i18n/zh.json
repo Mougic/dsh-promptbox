@@ -40,7 +40,7 @@
   "draft.noMoreAsk": "本次会话不再询问",
   "draft.conflictTitle": "输入框已有内容",
   "menu.edit": "编辑提示词",
-  "menu.new": "新建提示词",
+  "menu.new": "新建",
   "menu.duplicate": "复制一份",
   "menu.move": "移动到某分类",
   "menu.up": "上移",
@@ -48,7 +48,7 @@
   "menu.top": "置顶",
   "menu.bottom": "置底",
   "menu.delete": "删除",
-  "edit.title.add": "新建提示词",
+  "edit.title.add": "新建",
   "edit.title.edit": "编辑提示词",
   "edit.field.title": "标题",
   "edit.field.category": "分类",
@@ -94,7 +94,7 @@
   "mail.sent": "已发送到 {to}",
   "mail.badTo": "请输入有效的收件邮箱",
   "mail.badSmtp": "请完整填写 SMTP 服务器、端口、账号与授权码",
-  "mail.failed": "SMTP 发送失败，请检查服务器、端口与授权码",
+  "mail.failed": "邮件发送失败（原因未分类，复制诊断信息排查）",
   "mail.tooLarge": "备份文件过大，请改用导出下载",
   "mail.body": "这是 PromptBox v{version} 自动生成的备份，附件包含 Markdown 与 JSON 两种格式。",
   "header.backup": "备份查看",
@@ -345,6 +345,9 @@
   "settings.bookmarks": "收藏夹",
   "toast.urlCopied": "网址已复制",
   "search.linksOnly": "链接",
-  "settings.sync": "卡片同步",
-  "settings.syncCards": "同步卡片到浏览器扩展"
+  "settings.sync": "同步",
+  "settings.syncCards": "同步卡片到浏览器扩展",
+  "settings.general": "通用",
+  "settings.mail": "邮件备份",
+  "settings.search": "搜索设置"
 }

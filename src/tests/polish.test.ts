@@ -78,8 +78,8 @@ test("host apply：注册成功时把 disposer 交给 ctx.effect，卸载即释�
   assert.equal(name, "dsh-promptbox");
   const result = apply(ctx);
   assert.equal(result.polishRoute, true);
-  assert.equal(effects.length, 1, "disposer 交给 ctx.effect");
-  effects[0]();
+  assert.equal(effects.length, 3, "三条路由的 disposer 都交给 ctx.effect");
+  effects.forEach((fn) => fn());
   assert.equal(disposed, true);
 });
 

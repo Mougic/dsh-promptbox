@@ -105,6 +105,8 @@ export interface UIPrefs {
   /** 预置小类（badge）筛选，与 tagFilter 互斥展示 */
   badgeFilter?: string;
   locale: "auto" | "zh" | "en";
+  /** 语言改动时间（同步通用设置谁新听谁） */
+  localeUpdatedAt?: number;
   searchHistory: string[];
   lastCategoryId: string;
   draftConflictPolicy?: "ask" | "append" | "replace";

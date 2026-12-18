@@ -17,8 +17,9 @@ import {
   type MailSendStage, type RouteProbeCategory, type SmtpSettings,
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
-import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, type SyncPrefs } from "../core/sync-prefs.ts";
+import { ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, syncStatusText, type SyncPrefs } from "../core/sync-prefs.ts";
 import { requestPairCode, runDshLocalSync, runGithubSync } from "../core/sync-client.ts";
+import { syncFailureMessage } from "../core/sync.ts";
 import {
   applySystemMacros, cardTitle, fillVariables, formatTime, loadVarMemory, localizedCardPrompt,
   promptableVariables, resolveLocale, saveVarMemory, type VariableSpec,
@@ -360,6 +361,7 @@ export class App {
   private async runSyncRound(manual: boolean): Promise<string> {
     if (this.syncRunning) return "同步进行中…";
     this.syncRunning = true;
+    (this.store.state as any).ui = this.ui;
     const messages: string[] = [];
     try {
       if (this.syncPrefs.localEnabled) {
@@ -378,6 +380,8 @@ export class App {
       if (!messages.length) messages.push("同步未开启");
     } finally {
       this.syncRunning = false;
+      // 同步带回的语言若已变更，落盘 UI 偏好（下次打开生效，不打断当前操作）
+      saveUI(this.storage, this.ui);
     }
     const text = messages.join("；");
     if (manual) this.notify(text);
@@ -387,10 +391,8 @@ export class App {
   private openSyncSettings(): void {
     const prefs = this.syncPrefs;
     const overlay = openOverlay({ label: "卡片同步", onClose: () => this.panel?.view.render() });
-    const dot = () => ({ green: "🟢 已同步", yellow: "🟡 待同步", red: "🔴 同步失败", gray: "⚪ 未开启" } as const)[syncStatusColor(prefs)];
-    const status = el("div", { class: "pbx-sub", attrs: { role: "status" },
-      text: `${dot()}${prefs.lastMessage ? " · " + prefs.lastMessage : ""}` });
-    const refresh = () => { status.textContent = `${dot()}${prefs.lastMessage ? " · " + prefs.lastMessage : ""}`; };
+    const status = el("div", { class: "pbx-sub", attrs: { role: "status" }, text: syncStatusText(prefs) });
+    const refresh = () => { status.textContent = syncStatusText(prefs); };
     const input = (label: string, value: string, type = "text", placeholder = "") => {
       const node = el("input", { class: "pbx-input", attrs: { type, placeholder, "aria-label": label } }) as HTMLInputElement;
       node.value = value;
@@ -407,27 +409,24 @@ export class App {
       prefs.githubToken = tokenInput.value.trim();
       saveSyncPrefs(this.storage, prefs);
     };
+    const localToggle = appleToggle({ label: "本地直连", checked: prefs.localEnabled,
+      onChange: (on) => { prefs.localEnabled = on; saveSyncPrefs(this.storage, prefs); refresh(); } });
+    const githubToggle = appleToggle({ label: "GitHub 备份", checked: prefs.githubEnabled,
+      onChange: (on) => { saveGithub(); prefs.githubEnabled = on; saveSyncPrefs(this.storage, prefs); refresh(); } });
     overlay.content(el("div", { class: "pbx-dialog", attrs: { "data-promptbox-root": "" } }, [
       dialogHead("卡片同步", this.t("edit.close"), () => overlay.close()),
       el("div", { class: "pbx-dialog-body pbx-settings-body" }, [
-        el("div", { class: "pbx-sub", text: "只同步卡片内容（提示词/分类/标签/收藏/变量），不同步任何设置。数据在你自己手里，同步不用我的服务器。" }),
+        el("div", { class: "pbx-sub", text: "卡片全同步（提示词/分类/标签/收藏/变量）；设置只同步语言与分类顺序，站点开关、入口位置、邮件配置各管各的。数据在你自己手里，同步不用我的服务器。" }),
         status,
         el("div", { class: "pbx-settings-group-title", text: "本地直连（与浏览器扩展）" }),
-        el("button", { class: "pbx-btn", attrs: { type: "button" },
-          text: prefs.localEnabled ? "本地直连：开（点击关闭）" : "本地直连：关（点击开启）",
-          on: { click: (ev: Event) => {
-            prefs.localEnabled = !prefs.localEnabled;
-            saveSyncPrefs(this.storage, prefs);
-            (ev.currentTarget as HTMLElement).textContent = prefs.localEnabled ? "本地直连：开（点击关闭）" : "本地直连：关（点击开启）";
-            refresh();
-          } } }),
+        localToggle.root,
         el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "生成扩展配对码",
           on: { click: async () => {
             try {
               const { code } = await requestPairCode({ pathPrefix: this.mailRoutePrefix });
               pairStatus.textContent = `配对码：${code}（5 分钟内在扩展设置里输入）`;
             } catch (e: any) {
-              pairStatus.textContent = `配对码生成失败：${String(e?.message || "UNKNOWN")}（确认 DSH 本地路由已注册）`;
+              pairStatus.textContent = `配对码生成失败：${syncFailureMessage("auth", String(e?.message || "UNKNOWN"))}`;
             }
           } } }),
         pairStatus,
@@ -435,20 +434,12 @@ export class App {
           on: { click: async () => { status.textContent = "🟡 同步中…"; await this.runSyncRound(true); refresh(); } } }),
         el("div", { class: "pbx-settings-group-title", text: "GitHub 私有备份（可选）" }),
         el("div", { class: "pbx-sub", text: "开启后卡片同步到你的私有仓库 cards.json，每次同步一个 commit。Token 只存本机，绝不进入同步数据；建议只授权这一个仓库。" }),
-        el("button", { class: "pbx-btn", attrs: { type: "button" },
-          text: prefs.githubEnabled ? "GitHub 备份：开（点击关闭）" : "GitHub 备份：关（点击开启）",
-          on: { click: (ev: Event) => {
-            saveGithub();
-            prefs.githubEnabled = !prefs.githubEnabled;
-            saveSyncPrefs(this.storage, prefs);
-            (ev.currentTarget as HTMLElement).textContent = prefs.githubEnabled ? "GitHub 备份：开（点击关闭）" : "GitHub 备份：关（点击开启）";
-            refresh();
-          } } }),
+        githubToggle.root,
         ownerInput, repoInput, tokenInput,
         el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "保存并立即备份",
           on: { click: async () => {
             saveGithub();
-            if (!prefs.githubEnabled) { prefs.githubEnabled = true; saveSyncPrefs(this.storage, prefs); }
+            if (!prefs.githubEnabled) { prefs.githubEnabled = true; githubToggle.setChecked(true); saveSyncPrefs(this.storage, prefs); }
             status.textContent = "🟡 同步中…";
             await this.runSyncRound(true);
             refresh();
@@ -500,8 +491,9 @@ export class App {
         return;
       }
       // 用字符串拼接而非模板字面量换行：构建脚本会逐行缩进，模板里的真实换行会混入多余空格
-      commandArea.value = "dsh plugin --profile web remove dsh-promptbox\n"
-        + "dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#" + tag;
+      // 带标签规格变化时安装器应直接识别为更新，无需先卸载；
+      // 若宿主安装器报已存在，再按 README 的 remove+add 兜底
+      commandArea.value = "dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#" + tag;
       commandWrap.hidden = false;
       targetInput.readOnly = true;
       status.textContent = t("update.backupDone");

@@ -76,7 +76,10 @@ export function classifyMailSendFailure(input: {
   if (input.threw) return "unreachable";
   const code = String(input.code || "").toUpperCase();
   if (code === "MAIL_TIMEOUT") return "timeout";
+  // 404=路由未注册；405 且非本插件 JSON code（METHOD_NOT_ALLOWED）=
+  // POST 撞宿主静态文件回退，同样是路由未注册，绝不能误报 SMTP/授权码
   if (input.status === 404) return "not-registered";
+  if (input.status === 405 && code !== "METHOD_NOT_ALLOWED") return "not-registered";
   if (input.status === 403) return "guard-blocked";
   if (input.status === 501 || code === "MAIL_UNAVAILABLE") return "mail-unavailable";
   if (code === "MAIL_AUTH_FAILED") return "auth";
@@ -135,7 +138,7 @@ export function classifyRouteProbe(input: {
   mailAvailable?: boolean;
 }): RouteProbeCategory {
   if (input.threw) return "unreachable";
-  if (input.status === 404) return "not-registered";
+  if (input.status === 404 || input.status === 405) return "not-registered";
   if (input.status === 403) return "guard-blocked";
   if (input.status !== undefined && input.status >= 200 && input.status < 300) {
     return input.mailAvailable === false ? "mail-unavailable" : "ok";

@@ -185,13 +185,23 @@ export interface FlatCategory {
 export function flattenCategoryTree(categories: Category[], roots?: Category[]): FlatCategory[] {
   const out: FlatCategory[] = [];
   const seen = new Set<string>();
+  // 子级索引一次建好：旧版每节点全表 filter+sort，500 分类 O(n²)
+  const childrenOf = new Map<string, Category[]>();
+  for (const c of categories || []) {
+    const key = c.parentId || "";
+    const list = childrenOf.get(key);
+    if (list) list.push(c); else childrenOf.set(key, [c]);
+  }
+  for (const list of childrenOf.values()) {
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
   const walk = (cat: Category, depth: number) => {
     if (seen.has(cat.id) || depth > MAX_CATEGORY_DEPTH + 2) return;
     seen.add(cat.id);
     out.push({ cat, depth });
-    for (const child of childCategories(categories, cat.id)) walk(child, depth + 1);
+    for (const child of childrenOf.get(cat.id) || []) walk(child, depth + 1);
   };
-  const start = roots ?? childCategories(categories, undefined);
+  const start = roots ?? childrenOf.get("") ?? [];
   for (const root of start) walk(root, 1);
   if (!roots) {
     for (const cat of categories || []) if (!seen.has(cat.id)) walk(cat, 1);

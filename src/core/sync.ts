@@ -1,4 +1,4 @@
-// sync.ts — 卡片同步 core 层（只同步卡片内容，不同步设置/使用统计）
+// sync.ts — 卡片同步 core 层（卡片全同步；设置只同步少数通用项：语言、分类顺序）
 //
 // 设计约定：
 // - 只同步卡片内容（正文/标题/分类标签/收藏/变量定义 manualVars）与普通分类；
@@ -15,6 +15,17 @@ export interface SyncSnapshot {
   deviceId: string;
   categories: any[];
   cards: any[];
+  /** 少数通用设置（v3.5）：仅语言；分类顺序已在 categories[].order 里。
+   *  站点开关/入口位置/邮件配置/Token 永不进快照。 */
+  sharedPrefs?: { locale?: "zh" | "en"; localeUpdatedAt?: number };
+}
+
+function cleanSharedPrefs(raw: any): SyncSnapshot["sharedPrefs"] {
+  if (!isRecord(raw)) return undefined;
+  const out: NonNullable<SyncSnapshot["sharedPrefs"]> = {};
+  if (raw.locale === "zh" || raw.locale === "en") out.locale = raw.locale;
+  if (isFiniteNumber(raw.localeUpdatedAt)) out.localeUpdatedAt = raw.localeUpdatedAt;
+  return out.locale ? out : undefined;
 }
 
 export type SyncStage = "connect" | "auth" | "pull" | "merge" | "push" | "done";
@@ -159,12 +170,18 @@ export function extractSyncSnapshot(
     .map((c: any) => cleanCard(c, false))
     .filter(Boolean)
     .map((c: any) => ({ ...c, syncDeviceId: String(deviceId ?? "") }));
+  const ui = isRecord(safeState.ui) ? safeState.ui : {};
+  const sharedPrefs = cleanSharedPrefs({
+    locale: ui.locale,
+    localeUpdatedAt: ui.localeUpdatedAt,
+  });
   return {
     schemaVersion: SYNC_SCHEMA_VERSION,
     exportedAt: isFiniteNumber(now) ? now : Date.now(),
     deviceId: String(deviceId ?? ""),
     categories,
     cards,
+    ...(sharedPrefs ? { sharedPrefs } : {}),
   };
 }
 
@@ -199,6 +216,7 @@ export function validateSyncSnapshot(x: any): SyncSnapshot | null {
     deviceId: x.deviceId,
     categories: dedupeCategories(categories, x.exportedAt, x.exportedAt),
     cards: dedupeCards(cards),
+    ...(cleanSharedPrefs(x.sharedPrefs) ? { sharedPrefs: cleanSharedPrefs(x.sharedPrefs) } : {}),
   };
 }
 
@@ -289,12 +307,17 @@ export function mergeSyncSnapshots(a: SyncSnapshot, b: SyncSnapshot): SyncSnapsh
   addCategories(a?.categories, aExportedAt);
   addCategories(b?.categories, bExportedAt);
 
+  const pa = cleanSharedPrefs(a?.sharedPrefs);
+  const pb = cleanSharedPrefs(b?.sharedPrefs);
+  const sharedPrefs = !pa ? pb : !pb ? pa
+    : (pb.localeUpdatedAt || 0) > (pa.localeUpdatedAt || 0) ? pb : pa;
   return {
     schemaVersion: SYNC_SCHEMA_VERSION,
     exportedAt: Math.max(aExportedAt, bExportedAt),
     deviceId: typeof a?.deviceId === "string" ? a.deviceId : "",
     categories: [...categoryById.values()].map((e) => e.cat).sort(byOrderThenId),
     cards: [...cardById.values()].sort(byOrderThenId),
+    ...(sharedPrefs ? { sharedPrefs } : {}),
   };
 }
 
@@ -390,6 +413,16 @@ export function applySyncSnapshot(state: State, snap: SyncSnapshot): { changed: 
 
   state.cards = nextCards;
   state.categories = nextCategories;
+  // 语言：远端较新才覆盖本地 ui.locale（本地无 ui 时挂一个最小 ui 供调用方读）
+  const remoteLocale = merged.sharedPrefs;
+  if (remoteLocale?.locale) {
+    const ui: any = isRecord((state as any).ui) ? (state as any).ui : ((state as any).ui = {});
+    if ((remoteLocale.localeUpdatedAt || 0) >= (ui.localeUpdatedAt || 0) && ui.locale !== remoteLocale.locale) {
+      ui.locale = remoteLocale.locale;
+      ui.localeUpdatedAt = remoteLocale.localeUpdatedAt || 0;
+      changed += 1;
+    }
+  }
   return { changed };
 }
 
@@ -409,6 +442,9 @@ export function syncFailureMessage(stage: SyncStage, code?: number | string): st
     return stage === "connect"
       ? "连接同步服务失败：对方未开启或网络不通（DSH 未运行时本地直连不可用），本地卡片照常可用，请确认 DSH 已打开后重试。"
       : "连接同步服务失败：网络不通或对方未开启，本地卡片未受影响，请稍后重试。";
+  }
+  if (code === "ROUTE_NOT_REGISTERED" || status === 404 || status === 405) {
+    return "DSH 本地同步路由未注册：请重启 DSH 后重试（与 GitHub、Token、邮箱配置无关），本地卡片未受影响。";
   }
   if (code === "NOT_PAIRED") {
     return "尚未与 DSH 配对：请先在 DSH 里生成配对码，并在扩展设置里完成配对后再同步。";

@@ -466,13 +466,17 @@ export function appleToggle(opts: {
   let state = opts.checked;
   const knob = el("span", { class: "pbx-toggle-knob" });
   const track = el("span", { class: "pbx-toggle-track" }, [knob]);
+  // 状态词与开关同行：一眼分清开/关，不写「开（点击关闭）」绕口令
+  const stateWord = el("span", { class: "pbx-toggle-state" });
   const root = el("button", {
     class: "pbx-toggle-row",
     attrs: { type: "button", role: "switch", "aria-checked": String(state), "aria-label": opts.label },
-  }, [track, el("span", { class: "pbx-toggle-label", text: opts.label })]) as HTMLButtonElement;
+  }, [el("span", { class: "pbx-toggle-label", text: opts.label }),
+      el("span", { class: "pbx-grow" }), stateWord, track]) as HTMLButtonElement;
   const sync = () => {
     root.setAttribute("aria-checked", String(state));
     root.classList.toggle("is-on", state);
+    stateWord.textContent = state ? "开" : "关";
   };
   sync();
   root.addEventListener("click", () => {

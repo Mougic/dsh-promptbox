@@ -89,6 +89,10 @@
 | INV-EXT-5 | 设置去重与迁移：五组每项只出现一次（导入/导出/点击外部开关唯一）；旧设置（语言/隐藏收藏夹/位置）不丢失，新偏好损坏逐项回退、自定义域名归一化去重 | `panel-view.ts` `settingsHtml` / `ext-prefs.ts` `migrateExtPrefs` | 单测 |
 | INV-EXT-6 | 入口形态/吸附：图标+文字与仅图标两形态切换即时生效并按新尺寸重算吸附，吸附后入口完整在视口内；单击开关、长按拖动、右键快捷菜单互不误触 | `content.ts` / `entry-position.ts` | 单测 + 真机 |
 | INV-EXT-7 | `{{$selection}}` 选区宏自动带页面选中文本、无选区为空串、永不弹窗（不进需填写变量集）；Alt+Shift+P 组合严格匹配 | `logic.ts` 宏 / `ext-prefs.ts` `isToggleShortcut` | 单测 |
+| INV-62 | 本地路由注册重试永不放弃（封顶间隔持续重试），卸载必取消 | `host/index.ts` `routeRetryDelay` | 属性（v35） |
+| INV-63 | HTTP 404/405（非本插件 code）恒分类为路由未注册，永不误报 SMTP/GitHub | `mail.ts` / `sync.ts` | 回归（v35） |
+| INV-64 | 同步通道关闭时状态文案永不显示已同步假成功 | `sync-prefs.ts` `syncStatusText` | 回归（v35） |
+| INV-65 | 同步快照只含卡片+语言/分类顺序，Token/站点/邮件设置永不进快照 | `sync.ts` `cleanSharedPrefs` | 回归（v35） |
 
 ## 二、历史缺陷 → 不变量映射（57 条）
 

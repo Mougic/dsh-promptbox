@@ -87,9 +87,14 @@ async function postSnapshot(
     });
   }
   if (!res.ok) {
-    throw Object.assign(new Error(String(data?.code || `HTTP_${res.status}`)), {
-      stage: "push" as SyncStage,
-    });
+    // 404/405 且非本插件 JSON code：本地路由未注册（POST 撞宿主静态回退），
+    // 不是 GitHub 拒绝推送——分类必须如实，否则用户会去查 Token/仓库名
+    const routeMissing = (res.status === 404 || res.status === 405)
+      && data?.code !== "METHOD_NOT_ALLOWED";
+    throw Object.assign(
+      new Error(routeMissing ? "ROUTE_NOT_REGISTERED" : String(data?.code || `HTTP_${res.status}`)),
+      { stage: (routeMissing ? "connect" : "push") as SyncStage },
+    );
   }
   const merged = validateSyncSnapshot(data?.snapshot);
   if (!merged) {
@@ -138,9 +143,12 @@ export async function requestPairCode(opts: {
   const res = await fetchFn(`${opts.pathPrefix || ""}${SYNC_PAIR_PATH}`, { method: "POST" });
   const data: any = await res.json().catch(() => null);
   if (!res.ok || !data?.code) {
-    throw Object.assign(new Error(String(data?.code || `HTTP_${res.status}`)), {
-      stage: "auth" as SyncStage,
-    });
+    const routeMissing = (res.status === 404 || res.status === 405)
+      && data?.code !== "METHOD_NOT_ALLOWED";
+    throw Object.assign(
+      new Error(routeMissing ? "ROUTE_NOT_REGISTERED" : String(data?.code || `HTTP_${res.status}`)),
+      { stage: "auth" as SyncStage },
+    );
   }
   return { code: String(data.code), expiresAt: Number(data.expiresAt || 0) };
 }

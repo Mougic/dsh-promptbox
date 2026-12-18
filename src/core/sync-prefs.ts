@@ -114,3 +114,15 @@ export function syncStatusColor(prefs: SyncPrefs): "green" | "yellow" | "red" | 
   if (prefs.lastStatus === "ok") return "green";
   return "yellow";
 }
+
+/**
+ * 同步状态文案（防假成功）：通道关着时绝不显示旧的「已同步/GitHub 备份已是最新」；
+ * 两通道都关只报未开启；GitHub 关时不提 GitHub 结果。
+ */
+export function syncStatusText(prefs: SyncPrefs): string {
+  const dot = ({ green: "🟢 已同步", yellow: "🟡 待同步", red: "🔴 同步失败", gray: "⚪ 未开启" } as const)[syncStatusColor(prefs)];
+  if (!prefs.localEnabled && !prefs.githubEnabled) return dot;
+  let message = prefs.lastMessage || "";
+  if (!prefs.githubEnabled && /GitHub/.test(message) && prefs.lastStatus === "ok") message = "";
+  return message ? `${dot} · ${message}` : dot;
+}

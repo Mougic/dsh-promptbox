@@ -31,7 +31,10 @@ import { polishLocally } from "../../src/core/polish.ts";
 import { categoryErrorText, panelT, type PanelLocale } from "./panel-i18n.ts";
 import {
   batchBarHtml,
+  canDropCardOnCategory,
+  canReorderCategory,
   cardListHtml,
+  categorySiblingIds,
   categoryDeletable,
   categoryEditorHtml,
   categoryPickerHtml,
@@ -43,13 +46,19 @@ import {
   iconSvg,
   linkListHtml,
   linksForBookmarkView,
+  popSheetStack,
   previewHtml,
   pullRefreshShouldTrigger,
+  pushSheetStack,
+  reorderIds,
   quickStripHtml,
   recentDeletedHtml,
   settingsHtml,
+  settingsItemMatches,
   sheetDragShouldClose,
+  stepReorderIds,
   swipeOutcome,
+  tagChipsForDisplay,
   tagChipsHtml,
   variableFormHtml,
   variablePreviewHtml,
@@ -271,6 +280,20 @@ const CSS = `
 .pb-switch.is-on { background: #34c759; }
 .pb-switch-knob { position: absolute; top: 2px; left: 2px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25); transition: transform .2s cubic-bezier(.32,.72,.35,1); }
 .pb-switch.is-on .pb-switch-knob { transform: translateX(18px); }
+.pb-setting-group[hidden], .pb-setting-item[hidden] { display: none; }
+.pb-setting-subtitle { font-size: 12px; font-weight: 600; color: var(--pb-faint); margin: 12px 0 2px; }
+.pb-settings-search { margin: 2px 0 6px; }
+.pb-settings-search-input { width: 100%; padding: 8px 11px; border: 1px solid var(--pb-border-strong); border-radius: 9px; font-size: 13px; background: var(--pb-bg); color: inherit; outline: none; }
+.pb-settings-search-input:focus { border-color: var(--pb-accent); box-shadow: 0 0 0 3px var(--pb-accent-soft); }
+.pb-switch-wrap { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.pb-switch-state { font-size: 12px; color: var(--pb-faint); min-width: 16px; text-align: right; }
+.pb-switch-state.is-on { color: var(--pb-green); font-weight: 600; }
+.pb-drag-lift { box-shadow: 0 8px 24px rgba(0,0,0,.22) !important; transform: scale(1.02); }
+.pb-drag-source { opacity: .35; }
+.pb-drag-ghost { position: fixed; z-index: 2147483647; pointer-events: none; opacity: .92; box-shadow: 0 12px 32px rgba(0,0,0,.3); margin: 0 !important; }
+.pb-drop-target { outline: 2px solid var(--pb-accent); outline-offset: -2px; background: var(--pb-accent-soft) !important; }
+.pb-drop-before { box-shadow: inset 0 3px 0 var(--pb-accent) !important; }
+.pb-drop-after { box-shadow: inset 0 -3px 0 var(--pb-accent) !important; }
 .pb-foot { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: var(--pb-surface); border-top: 1px solid var(--pb-border); }
 .pb-toast { flex: 1; color: #424245; min-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-toast.error { color: var(--pb-red); }
@@ -435,6 +458,35 @@ export function createPanel(
   let batchMode = false;
   const batchSelected = new Set<string>();
   let sheet: Sheet = { kind: "list" };
+  // sheet 导航栈：子页逐级退（子页→设置→列表），Esc/返回/下滑不直接关面板；X 才退出整个插件
+  interface SheetStackEntry {
+    kind: Sheet["kind"];
+    sheet: Sheet;
+    drafts: Record<string, string>;
+    baseline: Record<string, string>;
+  }
+  let sheetStack: SheetStackEntry[] = [];
+  let pendingSheetRestore: SheetStackEntry | null = null;
+  let settingsQuery = "";
+  function openSheet(next: Sheet): void {
+    // 压栈时连草稿/未保存基线一起存，退回子页时原样恢复（不丢未保存编辑）
+    const from: SheetStackEntry = {
+      kind: sheet.kind,
+      sheet,
+      drafts: captureDrafts(),
+      baseline: sheetBaseline,
+    };
+    sheetStack = pushSheetStack(sheetStack, from, { ...from, kind: next.kind, sheet: next }, (entry) =>
+      sheetKey(entry.sheet),
+    );
+    sheet = next;
+  }
+  function goBackSheet(): void {
+    const popped = popSheetStack(sheetStack);
+    sheetStack = popped.stack;
+    sheet = popped.target?.sheet ?? { kind: "list" };
+    pendingSheetRestore = popped.target;
+  }
   // v3.3 扩展偏好（入口形态/点击外部/站点开关/自定义站点），旧 UI 设置不迁移丢失
   let extPrefs: ExtPrefs = loadExtPrefs(prefsStorage);
   // v3.4 卡片同步本机偏好（配对令牌/GitHub Token 只存本机，不进同步快照）
@@ -596,6 +648,8 @@ export function createPanel(
         { id: "copy", label: tr("menuCopyBody") },
         { id: "duplicate", label: tr("menuDuplicate") },
         { id: "move", label: tr("menuMoveTo") },
+        { id: "move-up", label: tr("menuMoveUp") },
+        { id: "move-down", label: tr("menuMoveDown") },
         { id: "favorite", label: isFavorited(card) ? tr("unfavorite") : tr("favorite") },
         { id: "pin", label: card.pinned ? tr("menuUnpin") : tr("menuPin") },
         { id: "sep", label: "", separator: true },
@@ -622,6 +676,12 @@ export function createPanel(
     }
     if (cat.builtin !== "quick" && cat.builtin !== "all" && cat.builtin !== "import") {
       items.push({ id: "edit-category", label: tr("menuEditCategory") });
+    }
+    if (canReorderCategory(cat)) {
+      items.push(
+        { id: "move-up", label: tr("menuMoveUp") },
+        { id: "move-down", label: tr("menuMoveDown") },
+      );
     }
     if (categoryDeletable(cat)) {
       items.push(
@@ -675,6 +735,52 @@ export function createPanel(
     toast(tr("toastCategoryDeleted"));
   }
 
+  // ---- 排序落盘（长按拖动与右键上移/下移共用）----
+  function visibleCardIds(): string[] {
+    return [...shadow.querySelectorAll<HTMLElement>(".pb-card[data-id]")]
+      .map((el) => el.dataset.id || "")
+      .filter(Boolean);
+  }
+  function applyCardOrder(ids: string[], sortKey: string): void {
+    store.reorderCards(ids);
+    // 拖过序的分类切手动顺序，否则列表综合分排序会把结果冲掉
+    ui.sortByCategory = { ...(ui.sortByCategory || {}), [sortKey]: "manual" };
+    savePrefs();
+  }
+  function stepCard(cardId: string, delta: -1 | 1): void {
+    let ids = visibleCardIds();
+    let sortKey = categoryId;
+    if (!ids.includes(cardId)) {
+      const card = cardById(cardId);
+      if (!card) return;
+      sortKey = card.categoryId;
+      ids = store.state.cards
+        .filter((c: any) => !c.deletedAt && c.categoryId === card.categoryId)
+        .sort((a: any, b: any) => a.order - b.order)
+        .map((c: any) => c.id);
+    }
+    const next = stepReorderIds(ids, cardId, delta);
+    if (next.join("\u0001") === ids.join("\u0001")) return;
+    applyCardOrder(next, sortKey);
+    render();
+    toast(t()("toastReordered"));
+  }
+  function applyCategoryOrder(ids: string[]): void {
+    ids.forEach((id, i) => {
+      const cat = store.state.categories.find((c: any) => c.id === id);
+      if (cat) cat.order = (i + 1) * 100;
+    });
+    store.save();
+  }
+  function stepCategory(catId: string, delta: -1 | 1): void {
+    const ids = categorySiblingIds(store.state.categories, catId);
+    const next = stepReorderIds(ids, catId, delta);
+    if (next.join("\u0001") === ids.join("\u0001")) return;
+    applyCategoryOrder(next);
+    render();
+    toast(t()("toastReordered"));
+  }
+
   function handleMenuAction(action: string): void {
     const ctx = menuContext;
     closeMenu();
@@ -692,19 +798,25 @@ export function createPanel(
           if (url) void copyText(url, tr("toastCopiedUrl"));
           break;
         case "new-category":
-          sheet = { kind: "category-editor", catId: null };
+          openSheet({ kind: "category-editor", catId: null });
           render();
           break;
         case "new-sub":
-          sheet = { kind: "category-editor", catId: null, parentId: cat.id };
+          openSheet({ kind: "category-editor", catId: null, parentId: cat.id });
           render();
           break;
         case "edit-category":
-          sheet = { kind: "category-editor", catId: cat.id };
+          openSheet({ kind: "category-editor", catId: cat.id });
           render();
           break;
         case "delete-category":
           deleteCategoryFlow(cat);
+          break;
+        case "move-up":
+          stepCategory(cat.id, -1);
+          break;
+        case "move-down":
+          stepCategory(cat.id, 1);
           break;
       }
       return;
@@ -759,11 +871,11 @@ export function createPanel(
     if (!card) return;
     switch (action) {
       case "preview":
-        sheet = { kind: "preview", cardId: card.id };
+        openSheet({ kind: "preview", cardId: card.id });
         render();
         break;
       case "edit":
-        sheet = { kind: "editor", cardId: card.id };
+        openSheet({ kind: "editor", cardId: card.id });
         render();
         break;
       case "copy":
@@ -776,8 +888,14 @@ export function createPanel(
         break;
       }
       case "move":
-        sheet = { kind: "move", cardId: card.id };
+        openSheet({ kind: "move", cardId: card.id });
         render();
+        break;
+      case "move-up":
+        stepCard(card.id, -1);
+        break;
+      case "move-down":
+        stepCard(card.id, 1);
         break;
       case "favorite":
         toggleFavorite(card);
@@ -842,12 +960,17 @@ export function createPanel(
   }
 
   function render(): void {
+    if (sheet.kind === "list") sheetStack = [];
     const prevKey = lastSheetKey;
     const drafts = prevKey ? captureDrafts() : {};
     const scrollTop = body.scrollTop;
     renderInner();
     const key = sheetKey(sheet);
-    if (key === prevKey && prevKey) {
+    if (pendingSheetRestore && sheetKey(pendingSheetRestore.sheet) === key) {
+      restoreDrafts(pendingSheetRestore.drafts);
+      sheetBaseline = pendingSheetRestore.baseline;
+      pendingSheetRestore = null;
+    } else if (key === prevKey && prevKey) {
       // 同一界面刷新/重开：恢复草稿与滚动（全状态保持）
       restoreDrafts(drafts);
       body.scrollTop = scrollTop;
@@ -868,16 +991,36 @@ export function createPanel(
     }
     if (action === "confirm-discard") {
       if (!window.confirm(t()("confirmDiscard"))) return true; // 取消确认：停留当前界面
-      sheet = { kind: "list" };
+      goBackSheet(); // 只退一级（子页→设置→列表），不直接关面板
       render();
       return true;
     }
     if (action === "back") {
-      sheet = { kind: "list" };
+      goBackSheet();
       render();
       return true;
     }
     return false; // close-panel：交宿主关闭（状态保留在实例内）
+  }
+
+  /** 设置搜索过滤：行不匹配隐藏，组标题命中整组显示，组内全隐藏时藏组标题 */
+  function applySettingsSearch(query: string): void {
+    let anyVisible = false;
+    shadow.querySelectorAll<HTMLElement>("[data-setting-group]").forEach((groupEl) => {
+      const title = groupEl.querySelector("[data-setting-group-title]")?.textContent || "";
+      const groupMatch = settingsItemMatches(query, title);
+      let visible = 0;
+      groupEl.querySelectorAll<HTMLElement>("[data-setting-item]").forEach((itemEl) => {
+        const haystack = `${itemEl.dataset.search || ""} ${itemEl.textContent || ""}`;
+        const show = groupMatch || settingsItemMatches(query, haystack);
+        itemEl.hidden = !show;
+        if (show) visible++;
+      });
+      groupEl.hidden = visible === 0;
+      if (visible) anyVisible = true;
+    });
+    const emptyEl = shadow.querySelector<HTMLElement>("[data-settings-empty]");
+    if (emptyEl) emptyEl.hidden = anyVisible || !query.trim();
   }
 
   function renderInner(): void {
@@ -959,6 +1102,7 @@ export function createPanel(
     if (sheet.kind === "settings") {
       body.innerHTML = settingsHtml({
         locale,
+        searchQuery: settingsQuery,
         bookmarksHidden: Boolean(ui.bookmarksHidden),
         snapshots: loadSnapshots(prefsStorage).map((s) => ({ id: s.id, at: s.at })),
         closeOnOutside: extPrefs.closeOnOutside,
@@ -982,6 +1126,7 @@ export function createPanel(
           hasGithubToken: Boolean(syncPrefs.githubToken),
         },
       });
+      if (settingsQuery) applySettingsSearch(settingsQuery);
       return;
     }
     // 列表：下拉刷新指示 + 批量栏 + 标签 chips + 卡片（搜索时链接同出带 🔗）
@@ -990,12 +1135,20 @@ export function createPanel(
       body.innerHTML = pull + linkListHtml(linksForBookmarkView(state, bookmarkFolderId), { locale });
       return;
     }
-    const cards = visibleCards(state, {
-      categoryId,
-      query,
-      tag: "",
-      tags: [...selectedTags],
-    });
+    const cards = visibleCards(
+      state,
+      {
+        categoryId,
+        query,
+        tag: "",
+        tags: [...selectedTags],
+      },
+      // 长按拖动排序后该分类切手动顺序（ui.sortByCategory），否则综合分会把拖动结果冲掉；
+      // 搜索/标签筛选时仍走综合分，手动顺序只在干净分类视图生效
+      ui.sortByCategory?.[categoryId] === "manual" && !query.trim() && !selectedTags.size
+        ? "manual"
+        : "usage",
+    );
     const favoriteIds = new Set<string>(
       state.cards
         .filter((c: any) => !c.deletedAt && c.categoryId === "cat_quick" && c.sourceCardId)
@@ -1006,7 +1159,7 @@ export function createPanel(
     body.innerHTML =
       pull +
       (batchMode ? batchBarHtml(batchSelected.size, { locale }) : "") +
-      tagChipsHtml(allTags(state).slice(0, 24), selectedTags, { locale }) +
+      tagChipsHtml(tagChipsForDisplay(allTags(state), selectedTags), selectedTags, { locale }) +
       (cards.length || !matchedLinks.length
         ? cardListHtml(state, cards, {
             insertLabel: insertLabel(),
@@ -1047,7 +1200,7 @@ export function createPanel(
   function selectCard(card: any, mode: "replace" | "append"): boolean {
     const prompt = promptOf(card);
     if (shouldPromptVars({ manualVars: card.manualVars, prompt }) && promptableVariables(prompt).length) {
-      sheet = { kind: "vars", cardId: card.id, mode };
+      openSheet({ kind: "vars", cardId: card.id, mode });
       render();
       return true;
     }
@@ -1069,12 +1222,12 @@ export function createPanel(
     )?.value as "once" | "overwrite" | "saveAs" | undefined;
     const action = resolvePreviewSaveMode(dirty, selected);
     if (action === "saveAs") {
-      sheet = {
+      openSheet({
         kind: "editor",
         cardId: null,
         prefill: { title: titleOf(card), prompt: draft, categoryId: card.categoryId },
         afterInsertMode: mode,
-      };
+      });
       render();
       return;
     }
@@ -1349,7 +1502,7 @@ export function createPanel(
         break;
       }
       case "settings":
-        sheet = { kind: "settings" };
+        openSheet({ kind: "settings" });
         render();
         break;
       case "sync-pair": {
@@ -1379,6 +1532,11 @@ export function createPanel(
         const ghToken = (shadow.querySelector("#pb-sync-gh-token") as HTMLInputElement)?.value.trim();
         if (ghToken) syncPrefs.githubToken = ghToken;
         syncPrefs.githubEnabled = !syncPrefs.githubEnabled;
+        if (!syncPrefs.githubEnabled && /github/i.test(syncPrefs.lastMessage || "")) {
+          // 关掉后清掉历史 GitHub 成功文案，状态行不得继续显示已同步假成功
+          syncPrefs.lastMessage = "";
+          if (!syncPrefs.pairToken) syncPrefs.lastStatus = "idle";
+        }
         saveSyncPrefs(prefsStorage, syncPrefs);
         render();
         break;
@@ -1444,11 +1602,11 @@ export function createPanel(
       }
       case "recent-deleted":
         bookmarkFolderId = undefined;
-        sheet = { kind: "recent-deleted" };
+        openSheet({ kind: "recent-deleted" });
         render();
         break;
       case "new-category":
-        sheet = { kind: "category-editor", catId: null };
+        openSheet({ kind: "category-editor", catId: null });
         render();
         break;
       case "cat-save":
@@ -1488,7 +1646,7 @@ export function createPanel(
         break;
       case "batch-move":
         if (batchSelected.size) {
-          sheet = { kind: "batch-move" };
+          openSheet({ kind: "batch-move" });
           render();
         }
         break;
@@ -1557,7 +1715,7 @@ export function createPanel(
         if (card) selectCard(card, "replace");
         break;
       case "preview":
-        sheet = { kind: "preview", cardId: id };
+        openSheet({ kind: "preview", cardId: id });
         render();
         break;
       case "preview-append":
@@ -1567,16 +1725,16 @@ export function createPanel(
         if (card) previewInsert(card, "replace");
         break;
       case "edit":
-        sheet = { kind: "editor", cardId: id };
+        openSheet({ kind: "editor", cardId: id });
         render();
         break;
       case "new":
-        sheet = { kind: "editor", cardId: null };
+        openSheet({ kind: "editor", cardId: null });
         render();
         break;
       case "back":
         if (sheetDirty() && !window.confirm(tr("confirmDiscard"))) break;
-        sheet = { kind: "list" };
+        goBackSheet();
         render();
         break;
       case "favorite":
@@ -1766,7 +1924,7 @@ export function createPanel(
         const mailto = buildMailto({
           cardCount: store.state.cards.filter((c: any) => !c.deletedAt).length,
           categoryCount: store.state.categories.length,
-          version: "3.4.0",
+          version: "3.5.0",
           locale,
         });
         window.location.href = mailto;
@@ -1832,6 +1990,10 @@ export function createPanel(
   }
 
   const onContextMenu = (event: MouseEvent) => {
+    if (gesture?.lifted) {
+      event.preventDefault(); // 长按抬起/拖动中不弹原生或自绘菜单
+      return;
+    }
     // 长按刚开过菜单时浏览器可能补发 contextmenu：去重不重开
     if (Date.now() - menuOpenedAt < 600 && !menuEl.hidden) {
       event.preventDefault();
@@ -1845,9 +2007,15 @@ export function createPanel(
     }
   };
 
-  // ---- 手势：长按菜单 / 卡片滑动 / sheet 下滑关闭 / 列表下拉刷新 ----
+  // ---- 手势：长按菜单/拖动 / 卡片滑动 / sheet 下滑退一级 / 列表下拉刷新 ----
   // 横向位移占优才接管卡片滑动，纵向交给滚动；长按移动超阈值取消；
   // sheet 只认顶部把手/标题下拉；下拉刷新只认列表顶部下拉。
+  // 长按卡片/分类先「抬起」：松手未动开右键菜单（原行为），移动则进入拖动——
+  // 卡片拖到分类栏落位归类、拖到其他卡片前后排序；分类只在同级内排序不跨级。
+  type DropInfo =
+    | { kind: "card-category"; catId: string }
+    | { kind: "card-reorder"; targetId: string; before: boolean }
+    | { kind: "category-reorder"; targetId: string; before: boolean };
   interface Gesture {
     pointerId: number;
     startX: number;
@@ -1860,6 +2028,17 @@ export function createPanel(
     pullCandidate: boolean;
     longPressTimer: ReturnType<typeof setTimeout> | null;
     longFired: boolean;
+    menuTarget: MenuTarget | null;
+    dragKind: "card" | "category" | null;
+    dragId: string;
+    dragEl: HTMLElement | null;
+    grabDX: number;
+    grabDY: number;
+    lifted: boolean;
+    dragging: boolean;
+    ghost: HTMLElement | null;
+    dropEl: HTMLElement | null;
+    dropInfo: DropInfo | null;
   }
   let gesture: Gesture | null = null;
   let pullHandledAt = 0;
@@ -1893,6 +2072,83 @@ export function createPanel(
     }
   }
 
+  function clearDropHighlight(g: Gesture): void {
+    g.dropEl?.classList.remove("pb-drop-target", "pb-drop-before", "pb-drop-after");
+    g.dropEl = null;
+    g.dropInfo = null;
+  }
+
+  function cleanupDrag(g: Gesture): void {
+    clearDropHighlight(g);
+    g.ghost?.remove();
+    g.ghost = null;
+    if (g.dragEl) {
+      g.dragEl.classList.remove("pb-drag-lift", "pb-drag-source");
+      g.dragEl.style.touchAction = "";
+    }
+    g.lifted = false;
+    g.dragging = false;
+  }
+
+  const pointIn = (rect: DOMRect, x: number, y: number) =>
+    x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+
+  /** 拖动中命中判定：卡片先看分类栏（归类），再看卡片间隙（排序）；分类只看同级行 */
+  function updateDropTarget(g: Gesture, x: number, y: number): void {
+    clearDropHighlight(g);
+    const catRows = [...rail.querySelectorAll<HTMLElement>('.pb-cat[data-action="category"][data-id]')];
+    if (g.dragKind === "card") {
+      const card = cardById(g.dragId);
+      for (const row of catRows) {
+        if (!pointIn(row.getBoundingClientRect(), x, y)) continue;
+        const cat = store.state.categories.find((c: any) => c.id === row.dataset.id);
+        if (cat && card && canDropCardOnCategory(cat) && cat.id !== card.categoryId) {
+          g.dropEl = row;
+          g.dropInfo = { kind: "card-category", catId: cat.id };
+          row.classList.add("pb-drop-target");
+        }
+        return; // 指针在分类栏上：不落到卡片排序
+      }
+      // 搜索/标签筛选下顺序是综合分，拖动排序无意义，只允许拖入分类
+      if (query.trim() || selectedTags.size) return;
+      for (const el of shadow.querySelectorAll<HTMLElement>(".pb-card[data-id]")) {
+        if (el.dataset.id === g.dragId) continue;
+        const rect = el.getBoundingClientRect();
+        if (!pointIn(rect, x, y)) continue;
+        const before = y < rect.top + rect.height / 2;
+        g.dropEl = el;
+        g.dropInfo = { kind: "card-reorder", targetId: el.dataset.id || "", before };
+        el.classList.add(before ? "pb-drop-before" : "pb-drop-after");
+        return;
+      }
+      return;
+    }
+    if (g.dragKind === "category") {
+      const siblings = new Set(categorySiblingIds(store.state.categories, g.dragId));
+      for (const row of catRows) {
+        const id = row.dataset.id || "";
+        if (id === g.dragId || !siblings.has(id)) continue;
+        const rect = row.getBoundingClientRect();
+        if (!pointIn(rect, x, y)) continue;
+        const before = y < rect.top + rect.height / 2;
+        g.dropEl = row;
+        g.dropInfo = { kind: "category-reorder", targetId: id, before };
+        row.classList.add(before ? "pb-drop-before" : "pb-drop-after");
+        return;
+      }
+    }
+  }
+
+  /** 拖到列表/分类栏边缘自动滚动（最小版：每 move 步进） */
+  function dragAutoScroll(x: number, y: number): void {
+    for (const container of [rail, body]) {
+      const rect = container.getBoundingClientRect();
+      if (x < rect.left || x > rect.right) continue;
+      if (y < rect.top + 36) container.scrollTop -= 12;
+      else if (y > rect.bottom - 36) container.scrollTop += 12;
+    }
+  }
+
   const onPointerDown = (event: PointerEvent) => {
     if (event.button !== 0 && event.pointerType === "mouse") return;
     const el = event.target as HTMLElement;
@@ -1902,6 +2158,32 @@ export function createPanel(
     const sheetGrabEl = sheetGrab && !el.closest("button") ? sheetGrab : null;
     const sheetEl = sheetGrabEl?.closest<HTMLElement>(".pb-sheet") || null;
     const menuTarget = menuTargetOf(event);
+    // 可拖对象：列表态卡片（批量模式不拖，避免与勾选冲突）、可排序分类行
+    // （展开箭头/外链上按下不拖，保留原点按行为）
+    let dragKind: Gesture["dragKind"] = null;
+    let dragEl: HTMLElement | null = null;
+    let dragId = "";
+    if (sheet.kind === "list" && !batchMode && cardEl?.dataset.id && !el.closest(".pb-batch-check")) {
+      if (cardById(cardEl.dataset.id)) {
+        dragKind = "card";
+        dragEl = cardEl;
+        dragId = cardEl.dataset.id;
+      }
+    } else {
+      const catEl = el.closest<HTMLElement>('.pb-cat[data-action="category"][data-id]');
+      const cat = catEl?.dataset.id
+        ? store.state.categories.find((c: any) => c.id === catEl.dataset.id)
+        : null;
+      if (
+        catEl && cat && canReorderCategory(cat) &&
+        !el.closest('[data-action="cat-toggle"], .pb-cat-link')
+      ) {
+        dragKind = "category";
+        dragEl = catEl;
+        dragId = cat.id;
+      }
+    }
+    const dragRect = dragEl?.getBoundingClientRect();
     const g: Gesture = {
       pointerId: event.pointerId,
       startX: event.clientX,
@@ -1914,20 +2196,38 @@ export function createPanel(
       pullCandidate: sheet.kind === "list" && body.contains(el) && body.scrollTop <= 0,
       longPressTimer: null,
       longFired: false,
+      menuTarget,
+      dragKind,
+      dragId,
+      dragEl,
+      grabDX: dragRect ? event.clientX - dragRect.left : 0,
+      grabDY: dragRect ? event.clientY - dragRect.top : 0,
+      lifted: false,
+      dragging: false,
+      ghost: null,
+      dropEl: null,
+      dropInfo: null,
     };
     gesture = g;
     if (menuTarget) {
-      // 长按约 400ms 开菜单；移动超阈值（滚动/滑动意图）取消；到点吞随后 click
+      // 长按约 400ms：可拖对象先抬起（移动=拖动、松手未动=菜单）；
+      // 不可拖对象（链接/收藏夹/快捷 chips 等）直接开菜单（原行为）
       g.longPressTimer = setTimeout(() => {
         if (gesture !== g || g.mode !== "pending") return;
+        try {
+          navigator.vibrate?.(10);
+        } catch {
+          /* 无振动能力忽略 */
+        }
+        if (g.dragKind && g.dragEl) {
+          g.lifted = true;
+          g.dragEl.classList.add("pb-drag-lift");
+          g.dragEl.style.touchAction = "none"; // 抬起后纵向移动不再被滚动接管
+          return;
+        }
         g.longFired = true;
         if (openMenuFor(menuTarget, g.startX, g.startY)) {
           suppressClickUntil = Date.now() + 600;
-          try {
-            navigator.vibrate?.(10);
-          } catch {
-            /* 无振动能力忽略 */
-          }
         }
       }, LONG_PRESS_MS);
     }
@@ -1938,6 +2238,34 @@ export function createPanel(
     if (!g || event.pointerId !== g.pointerId || g.longFired) return;
     const dx = event.clientX - g.startX;
     const dy = event.clientY - g.startY;
+    if (g.lifted && g.dragEl) {
+      if (!g.dragging && Math.hypot(dx, dy) > 8) {
+        g.dragging = true;
+        const rect = g.dragEl.getBoundingClientRect();
+        const ghost = g.dragEl.cloneNode(true) as HTMLElement;
+        ghost.classList.remove("pb-drag-lift", "active");
+        ghost.classList.add("pb-drag-ghost");
+        ghost.style.width = `${rect.width}px`;
+        ghost.style.left = `${event.clientX - g.grabDX}px`;
+        ghost.style.top = `${event.clientY - g.grabDY}px`;
+        ghost.style.transform = "";
+        shadow.appendChild(ghost);
+        g.ghost = ghost;
+        g.dragEl.classList.add("pb-drag-source");
+        try {
+          g.dragEl.setPointerCapture(event.pointerId);
+        } catch {
+          /* 捕获失败不影响拖动判定 */
+        }
+      }
+      if (g.dragging && g.ghost) {
+        g.ghost.style.left = `${event.clientX - g.grabDX}px`;
+        g.ghost.style.top = `${event.clientY - g.grabDY}px`;
+        dragAutoScroll(event.clientX, event.clientY);
+        updateDropTarget(g, event.clientX, event.clientY);
+      }
+      return;
+    }
     if (g.mode === "pending") {
       if (g.sheetEl && dy > 8 && dy > Math.abs(dx)) {
         g.mode = "sheet";
@@ -1978,6 +2306,44 @@ export function createPanel(
     if (g.longFired) return;
     const dx = event.clientX - g.startX;
     const dy = event.clientY - g.startY;
+    if (g.lifted) {
+      const wasDragging = g.dragging;
+      const drop = g.dropInfo;
+      cleanupDrag(g);
+      suppressClickUntil = Date.now() + 600; // 长按/拖动已处理，吞随后 click 不误填入/切分类
+      if (cancelled) return;
+      if (!wasDragging) {
+        // 长按松手未动：开菜单（与原长按行为一致）
+        if (g.menuTarget) openMenuFor(g.menuTarget, g.startX, g.startY);
+        return;
+      }
+      if (!drop) return;
+      if (drop.kind === "card-category") {
+        const moved = store.moveCard(g.dragId, drop.catId);
+        if (moved) {
+          const cat = store.state.categories.find((c: any) => c.id === drop.catId);
+          render();
+          toast(t()("toastMoved", { name: cat?.name || drop.catId }));
+        }
+      } else if (drop.kind === "card-reorder") {
+        const ids = visibleCardIds();
+        const next = reorderIds(ids, g.dragId, drop.targetId, drop.before);
+        if (next.join("\u0001") !== ids.join("\u0001")) {
+          applyCardOrder(next, categoryId);
+          render();
+          toast(t()("toastReordered"));
+        }
+      } else {
+        const ids = categorySiblingIds(store.state.categories, g.dragId);
+        const next = reorderIds(ids, g.dragId, drop.targetId, drop.before);
+        if (next.join("\u0001") !== ids.join("\u0001")) {
+          applyCategoryOrder(next);
+          render();
+          toast(t()("toastReordered"));
+        }
+      }
+      return;
+    }
     if (g.mode === "swipe" && g.cardEl) {
       const cardEl = g.cardEl;
       cardEl.style.transition = "";
@@ -2009,7 +2375,11 @@ export function createPanel(
       g.sheetEl.style.transition = "";
       if (Math.abs(dy) > 8) suppressClickUntil = Date.now() + 400;
       if (!cancelled && sheetDragShouldClose(dy)) {
-        sheet = { kind: "list" };
+        if (sheetDirty() && !window.confirm(t()("confirmDiscard"))) {
+          g.sheetEl.style.transform = "";
+          return;
+        }
+        goBackSheet(); // 下滑只退一级（子页→设置→列表），不直接关面板
         render();
       } else {
         g.sheetEl.style.transform = "";
@@ -2035,6 +2405,7 @@ export function createPanel(
     touchPull = { startX: touch.clientX, startY: touch.clientY, active: false };
   };
   const onTouchMove = (event: TouchEvent) => {
+    if (gesture?.lifted) return; // 长按拖动中，下拉刷新不抢手势
     if (!touchPull || event.touches.length !== 1) return;
     const touch = event.touches[0];
     const dx = touch.clientX - touchPull.startX;
@@ -2129,6 +2500,12 @@ export function createPanel(
     });
   };
   const onInput = (event: Event) => {
+    const el = event.target as HTMLElement;
+    if (el.id === "pb-settings-search") {
+      settingsQuery = (el as HTMLInputElement).value;
+      applySettingsSearch(settingsQuery);
+      return;
+    }
     syncVarPreview();
     syncPreviewDirty(event);
   };
@@ -2171,11 +2548,11 @@ export function createPanel(
       return card ? selectCard(card, "replace") : false;
     },
     openNew: () => {
-      sheet = { kind: "editor", cardId: null };
+      openSheet({ kind: "editor", cardId: null });
       render();
     },
     openSettings: () => {
-      sheet = { kind: "settings" };
+      openSheet({ kind: "settings" });
       render();
     },
     entryMode: () => extPrefs.entryMode,
@@ -2186,7 +2563,10 @@ export function createPanel(
       if (sheet.kind === "settings") render();
     },
     destroy: () => {
-      if (gesture) cancelLongPress(gesture);
+      if (gesture) {
+        cancelLongPress(gesture);
+        cleanupDrag(gesture);
+      }
       gesture = null;
       closeMenu();
       shadow.removeEventListener("click", onClick);
