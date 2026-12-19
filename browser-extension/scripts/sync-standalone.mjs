@@ -41,7 +41,8 @@ async function emit(relTarget, content, relSource) {
 function rewriteImports(text) {
   return text
     .replaceAll("../../src/core/", "../core/")
-    .replaceAll("../../src/client/", "../core/client/");
+    .replaceAll("../../src/client/", "../core/client/")
+    .replaceAll("../../src/i18n/", "../core/i18n/");
 }
 
 /** core/client/logic.ts 专用：其 ../core/* 在独立仓 core/client/ 下应为 ../* */
@@ -68,7 +69,7 @@ for (const entry of await readdir(target)) {
 
 // 扩展源码 / 脚本（同步脚本本身不进独立仓）/ 测试
 await copyTree(path.join(extRoot, "src"), "src", "browser-extension/src", true);
-for (const script of ["build.mjs", "validate.mjs", "package.mjs"]) {
+for (const script of ["build.mjs", "validate.mjs", "package.mjs", "verify-sync-manifest.mjs"]) {
   const raw = await readFile(path.join(extRoot, "scripts", script), "utf8");
   await emit(path.join("scripts", script), raw, path.join("browser-extension/scripts", script));
 }
@@ -81,9 +82,15 @@ for (const entry of await readdir(coreDir, { withFileTypes: true })) {
   const raw = await readFile(path.join(coreDir, entry.name), "utf8");
   await emit(path.join("core", entry.name), raw, path.join("src/core", entry.name));
 }
-for (const file of ["logic.ts", "dom.ts"]) {
+for (const file of ["logic.ts", "dom.ts", "template-vars.ts"]) {
   const raw = await readFile(path.join(repoRoot, "src", "client", file), "utf8");
   await emit(path.join("core", "client", file), rewriteClientImports(raw), path.join("src/client", file));
+}
+
+// i18n 单一数据源（panel/shared JSON 随镜像走，引用改写到 core/i18n/）
+for (const file of ["panel.json", "shared.json"]) {
+  const raw = await readFile(path.join(repoRoot, "src", "i18n", file), "utf8");
+  await emit(path.join("core", "i18n", file), raw, path.join("src/i18n", file));
 }
 
 // dist/ 与 dist-firefox/ 文本产物（manifest 无图标声明，源码包选 dist 即可加载；
@@ -104,6 +111,15 @@ for (const [file, zh] of [["README.md", true], ["README.en.md", false]]) {
       "**① GitHub 源码包**：下载解压后直接选根目录下的 `dist/` 加载即可，不用构建")
     .replace("`browser-extension/` 为开发源，发版时同步脚本镜像到独立仓，问题反馈两仓均可",
       "本仓由原仓 `browser-extension/` 同步脚本镜像生成，问题反馈两仓均可");
+  text = text
+    .replaceAll("`src/core`", "`core/`")
+    .replaceAll("`src/client/logic.ts`", "`core/client/logic.ts`")
+    .replaceAll("`src/client/dom.ts`", "`core/client/dom.ts`");
+  const warn = zh
+    ? "> ⚠️ **镜像仓警告**：本仓由主仓 [Mougic/dsh-promptbox](https://github.com/Mougic/dsh-promptbox) 的 `browser-extension/` 经同步脚本自动生成，**请勿直接改本仓文件或向本仓提 PR**——下次同步会被覆盖。改代码/文档请去主仓；Issue 两仓均可。\n\n"
+    : "> ⚠️ **Mirror warning**: this repo is generated from `browser-extension/` in [Mougic/dsh-promptbox](https://github.com/Mougic/dsh-promptbox) by the sync script. **Do not edit files here or open PRs against this repo** — the next sync will overwrite them. Send code/doc changes to the main repo; issues are welcome in either.\n\n";
+  const nl = text.indexOf("\n");
+  text = text.slice(0, nl + 1) + "\n" + warn + text.slice(nl + 1);
   await emit(file, text, path.join("browser-extension", file));
 }
 
@@ -166,6 +182,49 @@ await emit(
   ) + "\n",
   "(generated from browser-extension/package.json)",
 );
+
+// 治理文件与模板（双仓同口径；PR 模板在独立仓会提醒改主仓）
+for (const f of ["SECURITY.md", "CODE_OF_CONDUCT.md"]) {
+  await emit(f, await readFile(path.join(repoRoot, f)), f);
+}
+for (const f of ["bug_report.yml", "feature_request.yml", "config.yml"]) {
+  await emit(path.join(".github", "ISSUE_TEMPLATE", f),
+    await readFile(path.join(repoRoot, ".github", "ISSUE_TEMPLATE", f)),
+    path.join(".github", "ISSUE_TEMPLATE", f));
+}
+await emit(path.join(".github", "PULL_REQUEST_TEMPLATE.md"),
+  "> ⚠️ 本仓是镜像：请勿向本仓提 PR，改动请提交到主仓 Mougic/dsh-promptbox（下次同步会覆盖本仓）。\n\n" +
+    (await readFile(path.join(repoRoot, ".github", "PULL_REQUEST_TEMPLATE.md"), "utf8")),
+  ".github/PULL_REQUEST_TEMPLATE.md (with mirror warning)");
+
+// 独立仓 CI：先校验镜像哈希（直接改镜像会被拦），再 typecheck/test/build/validate
+await emit(path.join(".github", "workflows", "ci.yml"), `name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: 镜像哈希校验（SYNC-MANIFEST）
+        run: node scripts/verify-sync-manifest.mjs
+      - run: npm install --no-audit --no-fund
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build:ext
+      - name: Validate manifest
+        run: npm run validate
+`, "(generated)");
 
 // docs/invariants.md（扩展不变量随独立仓走）
 const invariants = path.join(repoRoot, "docs", "invariants.md");

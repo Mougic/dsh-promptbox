@@ -1,8 +1,7 @@
 # 不变量清单与历史缺陷映射
 
 本文件记录 PromptBox 的**可检查不变量**、它们对应的历史缺陷，以及用什么方式检查。
-配套代码：`src/tests/properties.test.ts` 与 `src/tests/v28-core.test.ts`、`src/tests/v29-core.test.ts`、`src/tests/v29-client.test.ts`、`src/tests/v30-core.test.ts`、`src/tests/v31-core.test.ts`、`src/tests/v32-core.test.ts`（属性/回归测试）、`src/tests/regressions.test.ts`（回归锚点）、
-`scripts/verify-plugin.mjs`（构建/结构自检）。
+配套代码：`src/tests/`（属性/回归/阶段专项：`properties.test.ts`、`regressions.test.ts`、`stage1-sync.test.ts`、`stage2-features.test.ts`、`mail-route.test.ts` 等）、`browser-extension/tests/`（扩展单测与模拟 DOM）、`scripts/verify-plugin.mjs`（构建/结构自检）、独立仓镜像哈希校验脚本 `verify-sync-manifest.mjs`（源在 `browser-extension` 的 `scripts` 目录）。当前版本 v3.6.0，不变量 INV-01~84 与 INV-EXT-1~7。
 
 ## 方法与边界
 
@@ -21,7 +20,7 @@
 | --- | --- | --- | --- |
 | INV-01 | 卡片排序是原集合的排列；置顶卡片恒在最前；usage 模式使用次数单调不增；排序幂等 | `logic.ts` `sortCards` | 属性 |
 | INV-02 | 面板列表只含活跃卡，且每条都满足分类/关键词/标签/徽标筛选，无漏项无重复 | `logic.ts` `visibleCards` | 属性 |
-| INV-03 | `searchCards` 与「全部」视图的关键词结果集合一致（含 tags 缺失容错） | `store.ts` / `logic.ts` | 属性 |
+| INV-03 | 「全部」视图关键词结果与独立 oracle 一致（含 tags 缺失容错；阶段2 删 searchCards/tagIndex 死路径，搜索只走 visibleCards） | `logic.ts` `visibleCards` | 属性 |
 | INV-04 | Markdown 导出→解析逐字还原标题与正文（含 `】【`、多行、空行、行首 `#`） | `transfer.ts` | 属性 |
 | INV-05 | JSON 导出→解析：活跃卡与已删卡分离且不丢 | `transfer.ts` | 属性 |
 | INV-06 | 合并导入幂等：同一份备份连导两次，第二次零新增、全部跳过 | `store.ts` `importCards` | 属性 |
@@ -69,7 +68,7 @@
 | INV-47 | 邮件发送失败只按本次尝试分类（抛错=路径不可达、超时、HTTP status/code、SMTP 认证/连接/TLS/拒收），探活结果永不拼进发送文案；弹窗状态只留一处；手动发送全程反馈（发送中→成功绿保留弹窗/失败红+原因+复制诊断）；诊断含发送尝试（时间/结果/status/code/错误名）、邮箱打码、无授权码 | `mail.ts` `classifyMailSendFailure` / `app.ts` 邮件弹窗 | 单测 + 属性 + 真机 |
 | INV-48 | 自动邮件备份失败退避：记录失败时间与原因，当天只提示一次不重试，次日再试；自动/手动成功清除失败状态 | `prefs.ts` `shouldAttemptMailAuto`/`recordMailAutoFailure`/`clearMailAutoFailure` | 单测 + 属性 |
 | INV-49 | 填入校验规范化包含判定（空白/Markdown 标记/智能标点差异容忍）+延迟复检；插入文本已在场报成功不复制，真失败才剪贴板兜底；append/replace/选区语义不变 | `dom.ts` `normalizeForInsertCheck`/`insertedTextPresent`/`composerContainsInserted` | 单测 + 属性 + 真机 |
-| INV-50 | 右上角只留设置+关闭；设置三分组语言（中文/English 单选）/数据（导入/导出 MD/JSON/备份查看/备份并更新/邮件备份）/关于（版本/更新提示/帮助），原功能全可达；备份查看=状态行+快照列表（日期+导出，删除次级）+立即备份 | `views.ts` `openSettings`/`openBackupDialog` | 浏览器 |
+| INV-50 | 设置结构：同步卡置顶 + 通用/数据/关于（站点/备份快照/高级折叠、GitHub 输入开关开才展开、搜索命中折叠项自动展开），一级默认 ≤15 行且原功能全可达；备份查看=状态行+快照列表（日期+导出，删除次级）+立即备份；DSH 与扩展同名对齐 | `views.ts` `openSettings`/`openBackupDialog`、ext `panel-view.ts` | 单测 + 浏览器 |
 | INV-51 | 语言跟随：全局文案、预置标题/正文/徽标、分类名、邮件文案、日期格式随语言；自定义内容不翻译；选择持久化；English 无中文残留（自定义与语言自称「中文」除外）；中英键对齐 | `logic.ts` `cardTitle`/`localizedCardPrompt`/`cardBadges`/`categoryName`/`formatTime`、`i18n/*.json` | 单测 |
 | INV-52 | 变量四件：`{{变量=默认}}` 预填、`{{变量=[选项1\|选项2]}}` 下拉单选、`{{$date}}/{{$time}}` 系统宏自动填不弹窗、填写时实时预览全文；旧 `{{变量}}` 兼容，变量记忆/手动填写开关不破；预览界面不弹填写且填入原文占位（宏亦不替换，与所见一致） | `logic.ts` `parseVariables`/`fillVariables`/`applySystemMacros` / `app.ts` 变量弹窗 | 单测 + 属性 + 浏览器 |
 | INV-53 | 邮件超时有界：host verify/sendMail 总超时回 JSON `MAIL_TIMEOUT` 分类不挂死/断连；客户端 AbortController 超时文案明确且长于 host 超时 | `mail.ts` 超时常量 / `host/mail-route.ts` `withMailTimeout` / `app.ts` `mailFetch` | 单测 + 真机 |
@@ -86,15 +85,34 @@
 | INV-EXT-2 | 点击外部关闭不误关：点击路径含入口/面板/菜单任一内部标记必不关；面板开+开关开+纯外部点击必关；不拦截网页自身点击 | `ext-prefs.ts` `shouldCloseOnOutside` / `content.ts` | 属性（2000 组随机点击目标）+ 单测 |
 | INV-EXT-3 | 未授权零注入：默认站点被关不注入；自定义站点注入 ⟺ 主机名等于授权域名或其子域名（后缀伪装域名不注入）；移除站点撤销权限并注销动态脚本 | `ext-prefs.ts` `shouldInject`/`isCustomSiteHost` / `site-permissions.ts` | 属性（3000 组随机域名）+ 单测 |
 | INV-EXT-4 | 双仓同步一致：独立仓每文件与 SYNC-MANIFEST.json 记录的 sha256 一致，版本与原仓同号；独立仓引用自包含（无 `../../src/` 跨仓引用），可独立 install+build+test | browser-extension 同步脚本 sync-standalone.mjs | 同步后哈希抽查 + 独立仓实测构建/单测 |
-| INV-EXT-5 | 设置去重与迁移：五组每项只出现一次（导入/导出/点击外部开关唯一）；旧设置（语言/隐藏收藏夹/位置）不丢失，新偏好损坏逐项回退、自定义域名归一化去重 | `panel-view.ts` `settingsHtml` / `ext-prefs.ts` `migrateExtPrefs` | 单测 |
+| INV-EXT-5 | 设置去重与迁移：同步卡置顶+通用/数据/关于每项只出现一次（导入/导出/点击外部开关唯一，折叠不删功能）；旧设置（语言/隐藏收藏夹/位置）不丢失，新偏好损坏逐项回退、自定义域名归一化去重 | `panel-view.ts` `settingsHtml` / `ext-prefs.ts` `migrateExtPrefs` | 单测 |
 | INV-EXT-6 | 入口形态/吸附：图标+文字与仅图标两形态切换即时生效并按新尺寸重算吸附，吸附后入口完整在视口内；单击开关、长按拖动、右键快捷菜单互不误触 | `content.ts` / `entry-position.ts` | 单测 + 真机 |
 | INV-EXT-7 | `{{$selection}}` 选区宏自动带页面选中文本、无选区为空串、永不弹窗（不进需填写变量集）；Alt+Shift+P 组合严格匹配 | `logic.ts` 宏 / `ext-prefs.ts` `isToggleShortcut` | 单测 |
 | INV-62 | 本地路由注册重试永不放弃（封顶间隔持续重试），卸载必取消 | `host/index.ts` `routeRetryDelay` | 属性（v35） |
 | INV-63 | HTTP 404/405（非本插件 code）恒分类为路由未注册，永不误报 SMTP/GitHub | `mail.ts` / `sync.ts` | 回归（v35） |
 | INV-64 | 同步通道关闭时状态文案永不显示已同步假成功 | `sync-prefs.ts` `syncStatusText` | 回归（v35） |
 | INV-65 | 同步快照只含卡片+语言/分类顺序，Token/站点/邮件设置永不进快照 | `sync.ts` `cleanSharedPrefs` | 回归（v35） |
+| INV-66 | 分类删除留墓碑（deletedCategories）并随快照同步，分类合并按 updatedAt/deletedAt LWW；旧快照无 updatedAt 靠 exportedAt 兜底，旧快照不能复活已删分类，删除后更新的改名可合法复活 | `sync.ts` `pickCategoryWinner` / `store.ts` `recordCategoryTombstone` | 单测 + 属性 |
+| INV-67 | 置顶/取消置顶、卡片改序、分类改序/置顶都 bump updatedAt（真变化才 bump），双向同步不被同戳字典序吞掉 | `store.ts` `togglePinCard`/`togglePinCategory`/`reorderCards`/`reorderCategories` | 单测 |
+| INV-68 | 快照校验拒绝内置分类伪造（builtin 与 id 唯一对应不一致/缺失）、分类环/自环、超 5 级；两份合法快照合并成环时确定性断环且结果合法 | `sync.ts` `CANONICAL_BUILTIN`/`hasCategoryCycleOrTooDeep`/`breakCategoryCycles` | 单测 + 属性 |
+| INV-69 | Markdown 导出孤儿卡（分类失效/虚拟全部/收藏夹）归「新导入」不静默丢，已删卡仍不导出，回环可读 | `transfer.ts` `exportMarkdown` | 单测 |
+| INV-70 | 快照合并交换律/幂等/吸收：merge(a,b) 与 merge(b,a) 内容哈希一致，merge(m,m)=m，merge(m,b)=m，合并结果恒可通过校验 | `sync.ts` `mergeSyncSnapshots`/`snapshotContentHash` | 属性（300 轮随机） |
+| INV-71 | 配对码 5 次输错作废并锁定兑换 60 秒，失败延迟指数递增（100→1600ms），无码乱猜同样计数；DSH 重新生成配对码重置限速 | `host/sync-route.ts` `SYNC_PAIR_MAX_ATTEMPTS` | 单测 |
+| INV-72 | loopback 严格校验：仅 localhost/::1/127.0.0.0/8 四段数字，127.evil.com 等前缀绕过与后缀伪装全拒 | `host/http-guard.ts` `isLoopbackIpv4` / `sync-client.ts` `isLoopbackHostname` | 单测 |
+| INV-73 | 本地同步无变更轮近零流量：先发内容哈希探活，unchanged 不传全量；仅 host 变了直接下发；旧 host 回 BAD_SNAPSHOT 自动回退全量协议 | `sync-client.ts` `postSnapshotRound` / `host/sync-route.ts` `probeOutcome` | 单测（字节计数） |
+| INV-74 | 双端基于同一共同祖先（baseHash）同改一张卡，败版另存冲突版（conflictOf 标记、UI 橙点、不弹窗），确定性 id 重复合并不增殖；顺序编辑不另存 | `sync.ts` `isConcurrentConflict`/`conflictCopyOf` | 单测 + 属性 |
+| INV-75 | 未来时间戳钳制到 now+5 分钟；卡/分类墓碑超 90 天清理进紧凑账本（tombstoneLedger），旧设备回来不复活 | `sync.ts` `clampTimestamp` / `store.ts` `recordTombstoneLedger` | 单测 |
+| INV-76 | unpair 吊销：DSH 路由与扩展自助解除都使 host 侧 token 立即失效；token 180 天过期报 TOKEN_EXPIRED；旧版无期限 token 迁移补期限不立即失效 | `host/sync-route.ts` unpair/`tokenAuthState` | 单测 |
+| INV-77 | 内联唤起：触发词（默认 //，可配置）仅在行首/空白后触发，词内 // 与 URL 不触发；方向键环形选、回车只替换触发段、Esc 关 picker 草稿原样保留；七站点同适配口径、设置可关 | `prompt-features.ts` `detectInlineTrigger`/`applyInlineInsert` / ext `content.ts` | 单测 + 属性 + 真机待验 |
+| INV-78 | {cursor} 第一个决定填入后光标落点、其余移除；{{变量!}} 必填空填拦截（有默认/单选不拦、manualVars=false 仍拦），普通变量可留空，两边一致 | `prompt-features.ts` `extractCursor`/`missingRequiredVariables` / `template-vars.ts` | 单测 + 真机待验 |
+| INV-79 | {{$selection}} DSH 与扩展同口径：传当前选区填充、无选区为空串、永不弹窗 | `app.ts` insertText / ext `panel.ts` | 单测 + 真机待验 |
+| INV-80 | Profile 前缀默认关、开时幂等加一次且落点平移；秘密注释填入/复制剥离；重复卡检测默认关、开时保存提示疑似重复不静默拦截 | `prompt-features.ts` `finalizeInsertText`/`findDuplicateCards` | 单测 |
+| INV-81 | 扩展列表防抖 120ms、windowLimit 窗口化（滚动/键盘扩窗）、图标 sprite 减 DOM；1000 卡单键渲染 <16ms 级 | ext `panel.ts`/`panel-view.ts` `cardListHtml` | bench 实测 + 单测 |
+| INV-82 | mail-route 假 SMTP 注入覆盖发送/验证/配置/健康/超时/分类，行覆盖 >80%，不触真实 SMTP、不回授权码 | `host/mail-route.ts` `MailRouteDeps` | 单测（覆盖率实测） |
+| INV-83 | i18n 单一数据源：panel.json 中英同文件键对齐、shared.json 共用文案改一处两边生效、presets.en.json 由 gen-i18n 从 presets.ts 生成不漂移 | `src/i18n/*.json` / `scripts/gen-i18n.mjs` | 单测 |
+| INV-84 | 扩展键盘选卡（↑↓/Enter）、? 帮助、编辑/预览字数 Token 与 DSH 对齐 | ext `panel.ts`/`panel-view.ts` `helpHtml` | 单测 + 真机待验 |
 
-## 二、历史缺陷 → 不变量映射（57 条）
+## 二、历史缺陷 → 不变量映射（72 条）
 
 | # | 缺陷（来源） | 映射不变量 | 检查方式 |
 | --- | --- | --- | --- |
@@ -157,10 +175,26 @@
 | 57 | 全部标签下拉点开后无法选择（3.2.0 真机：菜单挂顶层后触发器 focusout 误判离开、click 前关菜单） | INV-61 | 单测 + 浏览器 |
 | 55 | 探活 ok 但发送/验证全报通道不可达，诊断无 POST 记录（3.1.0 真机：异常卡片让导出在 fetch 前抛 TypeError 并被误分类） | INV-54 | 单测 + 属性 + 真机 |
 
+| 58 | 扩展源码包 manifest 声明缺失图标、选 dist 加载被拒（3.3.1） | INV-26/EXT-4 | 单测 + validate |
+| 59 | 扩展面板直连 DSH 被 Origin 校验拒、一律误报 UNREACHABLE（3.5.1） | INV-63 | 单测（background 中转）+ 真机 |
+| 60 | 本地路由注册重试过短、宿主晚就绪永久 404/405 并误报 SMTP/GitHub（3.5.0） | INV-62/63 | 属性 + 回归 |
+| 61 | 同步通道关闭仍显示已同步假成功（3.5.0） | INV-64 | 回归 |
+| 62 | 分类删除同步后被旧快照复活（v3.6 审计反例） | INV-66 | 单测 + 属性 |
+| 63 | 取消置顶/改排序同步不过去（同戳字典序吞掉） | INV-67 | 单测 |
+| 64 | 配对码无限速、可无限猜（v3.6 审计） | INV-71 | 单测 |
+| 65 | loopback 前缀校验可被伪装域名绕过（v3.6 审计） | INV-72 | 单测 |
+| 66 | Markdown 导出孤儿卡静默丢（v3.6 审计反例） | INV-69 | 单测 |
+| 67 | 同步快照可伪造内置分类/构造分类环（v3.6 审计反例） | INV-68 | 单测 + 属性 |
+| 68 | DSH 侧 `{{$selection}}` 恒空、与扩展不一致（v3.6 审计） | INV-79 | 单测 + 真机 |
+| 69 | 扩展列表搜索无防抖、全量渲染卡顿（v3.6 审计） | INV-81 | bench + 单测 |
+| 70 | 双端同改一张卡冲突静默分叉（v3.6 审计） | INV-74 | 单测 + 属性 |
+| 71 | 设置一级约 39 行太复杂（3.5.1） | INV-50 | 单测 + 浏览器 |
+| 72 | 扩展换目录更新后数据看似丢失（文档缺更新步骤） | — | 文档（扩展 README 更新节） |
+
 **覆盖率**：
 
-- 有明确不变量/检查项的缺陷：**56/57（98%）**。
-- 其中自动化断言覆盖：**44/57（77%）**；数据与逻辑类缺陷自动化覆盖 100%。
+- 有明确不变量/检查项的缺陷：**71/72（99%）**（#72 为文档项，无代码不变量）。
+- 其中自动化断言覆盖：**57/72（79%）**；数据与逻辑类缺陷自动化覆盖 100%。
 - 其余为 DOM 交互/视觉缺陷：Node 环境无 DOM，无法做属性测试，改为浏览器实测（3.0 新增项待真机确认）。
 - 未用形式化证明，因此统计只声称「检查覆盖」，不声称「性质已证明」。
 
@@ -184,11 +218,11 @@
 - 正文中若真的出现 `<!-- promptbox:end -->` 字面量，会被当作结束标记（概率极低）。
 - 手动排序的 `order` 只在相邻差值 < 1 时全量重排；大量拖拽后顺序仍正确，但数值可能不再整百。
 
-## 五、浏览器验收清单（2.8 已完成，11 起为 2.9/3.0 待真机）
+## 五、浏览器验收清单（更新至 v3.6.0；未勾选口径以真机回报为准）
 
 1. 右键菜单/标签下拉在面板与窗口内可见、可点（曾越出软件边框）。
 2. 图钉、收藏图标选中为实心且无底色；悬浮/聚焦反馈 ≤150ms。
-3. 帮助弹窗含项目地址、反馈邮箱 `542712687@qq.com`、可复制的更新命令。
+3. 帮助弹窗含项目地址、反馈入口、可复制的更新命令。
 4. 搜索框为空按 `?` 打开帮助；焦点在输入框时不误触。
 5. 快捷区与面板不重叠、Esc 逐层退出。
 6. （3.0）悬停卡片不再弹悬浮预览；点右上角「预览」（收藏左侧）开浏览界面。
@@ -223,3 +257,19 @@
 35. （v3.2）导入浏览器收藏夹 HTML：预览计数正确，底部收藏夹区层级/计数/展开正确，点书签新窗口面板不关，搜索链接带 🔗，右键复制/改名/删除、文件夹整体删除、根收起与设置隐藏可用。
 36. （v3.2）搜索结果顺序符合综合分（标题命中在前、高频/最近靠前），空查询推荐合理。
 37. （v3.2.1）全部标签下拉：点分组展开、点标签单选/多选 AND、再点取消、全部标签清除、点外部与 Esc 关闭，已选对勾与触发器文案同步。
+
+38. （v3.3）自定义站点全链路：添加域名授权后入口出现、移除后撤销消失；默认 7 站点逐个开关刷新生效。
+39. （v3.3）入口右键快捷菜单、点击面板外关闭后重开全状态恢复、Esc 逐级（菜单→sheet→面板，编辑未保存先确认）。
+40. （v3.3）扩展邮件发送导出：下载 MD+JSON 并唤起系统邮件客户端预填摘要，手动附文件可发。
+41. （v3.4/3.5）网页面板配对与立即同步：DSH 生成配对码、扩展填码配对成功；两边改卡互相同步，删卡/删分类不复活。
+42. （v3.5）DSH 关闭/配对码输错时报错文案按真实原因区分；复制同步诊断可粘贴且不含令牌/配对码。
+43. （v3.5）设置搜索命中折叠项自动展开高亮；同步卡置顶、一级行数精简，功能无丢失。
+44. （v3.5）卡片与分类长按拖动手感：DSH 固定卡拖序/非固定拖入分类；扩展主列表拖序、搜索/筛选视图拖入分类。
+45. （v3.5）邮件真实发送收到附件；GitHub 私有备份真实推送产生 commit 且可恢复。
+46. （v3.6）七站点输入框行首打 `//` 唤起选卡、方向键+回车填入、Esc 草稿保留；URL/词内 `//` 不误触发；设置可改触发词/关闭。
+47. （v3.6）`{cursor}` 填入后光标落点正确；`{{变量!}}` 空填被拦截；`{{$selection}}` 两边带选区一致。
+48. （v3.6）双端同时改同一张卡后同步：胜版生效、败版以冲突版橙点出现且不弹窗。
+49. （v3.6）配对码连续输错被锁定作废、重新生成可恢复；解除配对后旧令牌立即失效。
+50. （v3.6）扩展键盘 ↑↓/Enter 选卡、`?` 帮助、编辑/预览字数显示与 DSH 一致。
+51. （v3.6）扩展覆盖原目录更新+重新加载后卡片/配对/设置完整；DSH 按带标签规格更新并完全重启后版本为 v3.6.0。
+52. （v3.6）大库（千卡级）扩展搜索输入不卡顿、滚动窗口化加载正常。

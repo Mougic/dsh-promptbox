@@ -16,7 +16,7 @@
 
 ```bash
 # Git（产物已预构建，无需任何构建授权）
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.5.1
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.6.0
 
 # 本地目录（开发调试）
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ dsh --profile web --dump-config | grep dsh-promptbox
 ## 安全更新
 
 1. 打开 PromptBox，进入「设置 → 数据 → 备份并更新」。
-2. 输入目标版本标签（例如 `v3.5.1`），点击「备份并继续」。
+2. 输入目标版本标签（例如 `v3.6.0`），点击「备份并继续」。
 3. 插件先保存 Markdown + JSON 本地快照，并自动发起两份文件下载；如有浏览器询问，请允许多文件下载。备份失败时流程停止，不显示更新命令。
 4. 确认两份文件已下载后，复制界面显示的 DSH 命令到终端依次执行，然后完全重启 DSH。
 
@@ -56,7 +56,8 @@ dsh --profile web --dump-config | grep dsh-promptbox
 - **月度备份快照**：每月首次打开时自动在本地保存 Markdown + JSON 快照，「设置 → 数据 → 备份查看」可回看与导出
 - **安全更新**：「设置 → 数据 → 备份并更新」先保存快照并导出 Markdown + JSON，成功后才显示更新命令
 - **发送邮箱**：导出菜单可把 Markdown + JSON 备份作为附件，经本机 SMTP 发送到指定邮箱；内置 QQ / 163 / 126 / Gmail / Outlook 预设，可先验证连接，勾选「记住」后授权码由宿主保存到 `~/.dsh/promptbox-mail.json`（0600），不写入浏览器存储与导出文件；发送失败先看分层[邮件排查文档](docs/mail-troubleshooting.md)，不要反复试邮箱配置
-- **设置**：右上角只留设置 + 关闭；语言（中文 / English）、数据（导入 / 导出 / 备份查看 / 备份并更新 / 邮件备份）、关于（版本 / 更新提示）三组
+- **设置**：同步卡置顶 + 通用 / 数据 / 关于（站点、备份快照、高级折叠，搜索命中自动展开）；设置只同步语言与分类顺序，见下「卡片同步」
+- **内联唤起与变量**：输入框行首/空白后打 `//`（可配置、可关）直接选卡填入；`{cursor}` 定填入后光标落点，`{{变量!}}` 必填拦截，`{{$selection}}` 在 DSH 与扩展同口径带当前选区
 - **变量新语法**：`{{变量=默认}}` 预填、`{{变量=[选项1|选项2]}}` 单选下拉、`{{$date}}` / `{{$time}}` 系统宏自动填，填写弹窗实时预览全文
 - **快捷键帮助**：设置里使用说明或按 `?` 查看全部按键
 - **新版本提示**：面板头部按 GitHub 最新 release 提示可更新版本（每 6 小时最多检查一次，离线静默）
@@ -78,7 +79,7 @@ src/
   host/                 # Node 半体：润色路由、请求校验、模型通道探测
   client/               # 浏览器半体：入口挂载、面板、编辑弹窗、DOM 适配
   i18n/                 # zh.json / en.json / presets.en.json
-  tests/                # 208 项单测（含属性测试）+ 性能基准
+  tests/                # 单测 + 属性测试 + 性能基准
 scripts/
   build.mjs             # esbuild 产出 lib/（改源码后必须重跑并提交）
   verify-plugin.mjs     # 打包合规自检（CI 使用）
@@ -117,10 +118,11 @@ npm run pack         # npm pack --dry-run
 [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser)（MIT），
 与本仓同版本号同步发布：本仓 `browser-extension/` 为开发源，发版时由同步脚本镜像到独立仓。
 
-## 卡片同步（v3.4）
+## 卡片同步
 
-DSH 插件与浏览器扩展之间可自动同步**卡片内容**（提示词正文、标题、分类/标签、收藏、变量定义），
-**不同步任何设置**（界面、语言、邮件配置、站点开关、入口位置、快捷键、排序偏好、最近使用各管各的）。
+DSH 插件与浏览器扩展之间自动同步**卡片内容**（提示词正文、标题、分类/标签、收藏、置顶/排序、变量定义），
+**设置只同步语言和分类顺序两项**；站点开关、入口位置、邮件配置、快捷键、排序偏好、最近使用各管各的、永不同步。
+删除卡片与分类都留墓碑不复活；双端同时改同一张卡，败版另存冲突版（橙点提示、不弹窗）。
 **数据在你自己手里，同步不用我的服务器。**
 
 - **本地直连（为主）**：DSH 插件在本机 `127.0.0.1` 提供同步接口。DSH 设置 → 卡片同步 → 生成扩展配对码，
@@ -130,7 +132,20 @@ DSH 插件与浏览器扩展之间可自动同步**卡片内容**（提示词正
 - **GitHub 私有备份（为备，默认关）**：在设置里主动开启并填你的私有仓库与 Token 后，
   卡片同步到该仓库的 `cards.json`，每次同步一个 commit，可回滚。Token 只存本机，
   绝不进入同步数据；建议只授权这一个仓库。换电脑时靠它恢复。
-- 同步状态在设置里可见：🟢 已同步 / 🟡 待同步 / 🔴 失败（附分阶段原因）。
+- 同步状态在设置里可见：🟢 已同步 / 🟡 待同步 / 🔴 失败（附分阶段原因）。配对码多次输错会锁定作废；可解除配对立即吊销令牌。
+
+## 隐私
+
+本地优先：卡片只存浏览器/扩展本地存储。网络请求只发生在你主动开启的功能里——与本机 DSH 的本地同步、
+同步到你自己私有仓的 GitHub 备份（默认关）、发到你自己邮箱的 SMTP 备份、查 GitHub Releases 的更新提示。
+无遥测、无远程代码、无账号。Token 与邮箱授权码只存本机，永不进入同步数据、导出文件与诊断文本。
+安全报告与「什么不能贴进 Issue」见 [SECURITY.md](SECURITY.md)。
+
+## 变更记录与参与
+
+- [CHANGELOG.md](CHANGELOG.md) — 每版变更（同步贴入 GitHub Release 正文）
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md)
+- 维护者发版：[docs/release-process.md](docs/release-process.md)（标签 + Release + 扩展双 zip）
 
 ## 已知限制
 

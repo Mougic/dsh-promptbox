@@ -114,6 +114,7 @@ function normalizeExportCategory(raw: any): any | null {
   if (url) cat.url = url; else delete cat.url;
   if (raw.kind === "bookmark-folder") cat.kind = "bookmark-folder";
   else delete cat.kind;
+  delete cat.syncDeviceId;
   return cat;
 }
 
@@ -137,6 +138,13 @@ function normalizeExportCard(raw: any): any | null {
   card.updatedAt = safeNumber(raw.updatedAt);
   if (typeof raw.manualVars === "boolean") card.manualVars = raw.manualVars;
   else delete card.manualVars;
+  // baseHash 是同步内部共同祖先，不进导出文件；冲突标记保留回环
+  delete card.baseHash;
+  delete card.syncDeviceId;
+  if (typeof raw.conflictOf === "string") card.conflictOf = raw.conflictOf;
+  else delete card.conflictOf;
+  if (Number.isFinite(raw.conflictAt)) card.conflictAt = raw.conflictAt;
+  else delete card.conflictAt;
   return card;
 }
 
@@ -224,8 +232,23 @@ export function exportMarkdown(state, now = Date.now()) {
     }
     return names.join(" / ");
   };
-  for (const cat of allCategories.filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder").sort((a, b) => a.order - b.order)) {
-    const cards = allCards.filter((c) => c.categoryId === cat.id && !c.deletedAt).sort((a, b) => a.order - b.order);
+  // 孤儿卡（categoryId 指向不存在/虚拟「全部」/收藏夹分类）归「新导入」导出，绝不静默丢
+  const exportableCatIds = new Set(
+    allCategories.filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder").map((c) => c.id),
+  );
+  const orphanCards = allCards
+    .filter((c) => !c.deletedAt && !exportableCatIds.has(c.categoryId))
+    .sort((a, b) => a.order - b.order);
+  const exportCats = allCategories
+    .filter((c) => c.builtin !== "all" && c.kind !== "bookmark-folder")
+    .sort((a, b) => a.order - b.order);
+  if (orphanCards.length && !exportCats.some((c) => c.id === "cat_import")) {
+    exportCats.push({ id: "cat_import", name: "新导入", builtin: "import", order: 999900 });
+  }
+  for (const cat of exportCats) {
+    const own = allCards.filter((c) => c.categoryId === cat.id && !c.deletedAt);
+    const cards = [...new Set(cat.id === "cat_import" ? [...own, ...orphanCards] : own)]
+      .sort((a, b) => a.order - b.order);
     if (!cards.length && !cat.url) continue;
     lines.push("## 分类：" + catPath(cat));
     if (cat.url) lines.push("**链接**：" + cat.url, "");
@@ -233,6 +256,8 @@ export function exportMarkdown(state, now = Date.now()) {
       try {
         const md: any = { id: c.id, presetId: c.presetId, titleEn: c.titleEn, promptEn: c.promptEn, tags: c.tags, badges: c.badges, badgesEn: c.badgesEn, tagsEn: c.tagsEn, order: c.order, createdAt: c.createdAt, updatedAt: c.updatedAt };
         if (typeof c.manualVars === "boolean") md.manualVars = c.manualVars;
+        if (typeof c.conflictOf === "string") md.conflictOf = c.conflictOf;
+        if (Number.isFinite(c.conflictAt)) md.conflictAt = c.conflictAt;
         // 正文含「空行 / 行首 # / 行首 **」时，纯文本格式无法与卡片结构区分（会被当成空行分隔符、
         // 分类或标题）。此时把正文同时写进元数据（解析以元数据为准），并加一行结束标记，
         // 让正文仍保持可读。常规正文不重复写，避免备份体积翻倍。
@@ -349,6 +374,8 @@ export function parseMarkdown(text) {
         cur.createdAt = meta.createdAt;
         cur.updatedAt = meta.updatedAt;
         if (typeof meta.manualVars === "boolean") cur.manualVars = meta.manualVars;
+        if (typeof meta.conflictOf === "string") cur.conflictOf = meta.conflictOf;
+        if (Number.isFinite(meta.conflictAt)) cur.conflictAt = meta.conflictAt;
         // 导出时遇到无法用纯文本表达的正文（空行/行首 #/**），会在元数据里带全量正文
         if (typeof meta.prompt === "string") { cur.prompt = meta.prompt; cur.promptFromMeta = true; }
       }

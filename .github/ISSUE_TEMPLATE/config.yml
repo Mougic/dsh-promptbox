@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/Mougic/dsh-promptbox/security/policy
+    about: 先看 SECURITY.md；切勿在 Issue 里贴 Token、配对码、邮箱授权码
+  - name: 变更记录
+    url: https://github.com/Mougic/dsh-promptbox/blob/main/CHANGELOG.md
+    about: 提问前先确认问题是否已在新版修复

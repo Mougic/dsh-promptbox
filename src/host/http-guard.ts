@@ -15,16 +15,35 @@ export function guardRequest(req: IncomingMessage, method: "GET" | "POST", maxBo
   return null;
 }
 
+/** 严格 127.0.0.0/8：四段十进制数字、无前导零、每段 0-255（拒 127.evil.com 前缀绕过） */
+export function isLoopbackIpv4(name: string): boolean {
+  const parts = name.split(".");
+  if (parts.length !== 4 || parts[0] !== "127") return false;
+  return parts.every((part) =>
+    /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
 export function isLoopbackAddress(addr?: string | null): boolean {
   if (!addr) return false;
-  const a = addr.replace(/^::ffff:/i, "");
-  return a === "127.0.0.1" || a === "::1" || a.startsWith("127.");
+  const a = addr.replace(/^::ffff:/i, "").toLowerCase();
+  return a === "::1" || isLoopbackIpv4(a);
 }
 
 export function isLoopbackHostHeader(host?: string | null): boolean {
-  if (!host) return false;
-  const name = host.replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
-  return name === "localhost" || name === "127.0.0.1" || name === "::1" || name.startsWith("127.");
+  if (!host || /\s/.test(host)) return false;
+  let name = host.toLowerCase();
+  if (name.startsWith("[")) {
+    const close = name.indexOf("]");
+    if (close < 0) return false;
+    const rest = name.slice(close + 1);
+    if (rest !== "" && !/^:\d{1,5}$/.test(rest)) return false;
+    name = name.slice(1, close);
+    return name === "::1";
+  }
+  const portMatch = /^(.*):(\d{1,5})$/.exec(name);
+  if (portMatch) name = portMatch[1];
+  else if (name.includes(":")) return name === "::1";
+  return name === "localhost" || isLoopbackIpv4(name);
 }
 
 export function isLoopbackOrigin(origin?: string | null): boolean {

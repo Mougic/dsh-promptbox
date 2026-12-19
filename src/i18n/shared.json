@@ -1,0 +1,26 @@
+{
+  "zh": {
+    "var.requiredNamed": "必填变量未填：{names}",
+    "settings.profile": "全局 Profile 前缀",
+    "settings.profileSub": "开启后每次填入自动带前缀（默认关）",
+    "settings.profileEdit": "编辑 Profile 前缀",
+    "settings.duplicateCheck": "重复卡检测",
+    "settings.duplicateCheckSub": "保存时提示疑似重复卡（默认关）",
+    "edit.duplicateWarn": "已有疑似重复卡「{title}」，仍要保存吗？",
+    "help.cursor": "正文写 {cursor}，填入后光标落到该处",
+    "help.required": "{{变量!}} 为必填，空填拦截；普通变量可留空",
+    "help.secret": "<!-- secret: … --> 秘密注释填入时自动剥离"
+  },
+  "en": {
+    "var.requiredNamed": "Required variables missing: {names}",
+    "settings.profile": "Global profile prefix",
+    "settings.profileSub": "Prepended to every insert when on (off by default)",
+    "settings.profileEdit": "Edit profile prefix",
+    "settings.duplicateCheck": "Duplicate card check",
+    "settings.duplicateCheckSub": "Warn about likely duplicates on save (off by default)",
+    "edit.duplicateWarn": "A similar card \"{title}\" already exists. Save anyway?",
+    "help.cursor": "Put {cursor} in the body; the caret lands there after insert",
+    "help.required": "{{var!}} is required and blocks empty submit; plain vars may stay empty",
+    "help.secret": "<!-- secret: … --> comments are stripped on insert"
+  }
+}

@@ -1,6 +1,8 @@
 // ext-prefs.ts — v3.3 扩展偏好与交互判定纯函数（无 DOM / 无 chrome API，可单测）。
 // 覆盖：设置迁移、站点开关与自定义域名、入口形态、点击外部判定、Esc 层级栈、
 // 键盘快捷键、{{$selection}} 宏、邮件导出 mailto 构建、快捷菜单模型。
+import { normalizeInlineTrigger } from "../../src/core/prompt-features.ts";
+
 // 持久化键独立于 core UI prefs：旧设置（语言/隐藏收藏夹/位置）原样保留不迁移丢失，
 // 新偏好缺失时用默认值（迁移 = 默认值合并，见 migrateExtPrefs）。
 
@@ -17,10 +19,23 @@ export interface ExtPrefs {
   disabledSites: string[];
   /** 用户授权的自定义站点主机名（已归一化小写、无协议/路径） */
   customSites: string[];
+  /** 输入框内联唤起开关（B1，默认开，设置可关） */
+  inlineEnabled: boolean;
+  /** 内联唤起触发词（默认 //，可配置） */
+  inlineTrigger: string;
+  /** 全局 Profile 前缀开关（C7，默认关不打扰） */
+  profileEnabled: boolean;
+  profilePrefix: string;
+  /** 重复卡检测开关（C7，默认关） */
+  duplicateCheck: boolean;
 }
 
 export function defaultExtPrefs(): ExtPrefs {
-  return { entryMode: "icon-text", closeOnOutside: true, disabledSites: [], customSites: [] };
+  return {
+    entryMode: "icon-text", closeOnOutside: true, disabledSites: [], customSites: [],
+    inlineEnabled: true, inlineTrigger: "//",
+    profileEnabled: false, profilePrefix: "", duplicateCheck: false,
+  };
 }
 
 function cleanStringList(value: unknown): string[] {
@@ -51,6 +66,11 @@ export function migrateExtPrefs(raw: unknown): ExtPrefs {
   return {
     entryMode: data.entryMode === "icon-only" ? "icon-only" : "icon-text",
     closeOnOutside: data.closeOnOutside === false ? false : true,
+    inlineEnabled: data.inlineEnabled === false ? false : true,
+    inlineTrigger: normalizeInlineTrigger(data.inlineTrigger),
+    profileEnabled: data.profileEnabled === true,
+    profilePrefix: typeof data.profilePrefix === "string" ? data.profilePrefix.slice(0, 2000) : "",
+    duplicateCheck: data.duplicateCheck === true,
     disabledSites: cleanStringList(data.disabledSites),
     customSites: [
       ...new Set(
@@ -206,17 +226,6 @@ export function isToggleShortcut(event: {
       !event.metaKey &&
       String(event.key || "").toLowerCase() === "p",
   );
-}
-
-// ---------- {{$selection}} 选区宏 ----------
-
-/** 替换 {{$selection}} 为页面选中文本（无选区替换为空串，不留占位符） */
-export function applySelectionMacro(prompt: string, selection: string): string {
-  return String(prompt || "").replace(/\{\{\s*\$selection\s*\}\}/g, () => String(selection ?? ""));
-}
-
-export function hasSelectionMacro(prompt: string): boolean {
-  return /\{\{\s*\$selection\s*\}\}/.test(String(prompt || ""));
 }
 
 // ---------- 邮件导出（mailto + 下载附件） ----------

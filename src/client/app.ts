@@ -18,13 +18,14 @@ import {
 } from "../core/mail.ts";
 import { createI18n, type Locale, type Translate } from "./i18n.ts";
 import { buildSyncDiagnostic, ensureDeviceId, loadSyncPrefs, saveSyncPrefs, syncStatusColor, syncStatusText, type SyncPrefs } from "../core/sync-prefs.ts";
-import { recordSyncRound, requestPairCode, runDshLocalSync, runGithubSync, type SyncRunResult } from "../core/sync-client.ts";
+import { recordSyncRound, requestPairCode, requestUnpair, runDshLocalSync, runGithubSync, type SyncRunResult } from "../core/sync-client.ts";
 import { syncFailureMessage } from "../core/sync.ts";
 import {
   applySystemMacros, cardTitle, fillVariables, formatTime, loadVarMemory, localizedCardPrompt,
   promptableVariables, resolveLocale, saveVarMemory, type VariableSpec,
 } from "./logic.ts";
 import { CSS, STYLE_ID } from "./styles.ts";
+import { finalizeInsertText, missingRequiredVariables } from "../core/prompt-features.ts";
 import {
   ENTRY_MARK, SAVE_MARK, composerContainsInserted, composerIsEmpty, composerText, copyTextToClipboard,
   findComposer, findComposerGroup, findCopyButton,
@@ -449,6 +450,15 @@ export class App {
             }
           } } }),
         pairStatus,
+        el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "解除扩展配对",
+          on: { click: async () => {
+            try {
+              await requestUnpair({ pathPrefix: this.mailRoutePrefix });
+              pairStatus.textContent = "已解除配对：扩展令牌已吊销，需要时重新生成配对码。";
+            } catch (e: any) {
+              pairStatus.textContent = `解除配对失败：${syncFailureMessage("auth", String(e?.message || "UNKNOWN"))}`;
+            }
+          } } }),
         el("button", { class: "pbx-btn", attrs: { type: "button" }, text: "立即同步",
           on: { click: async () => { status.textContent = "🟡 同步中…"; await this.runSyncRound(true); refresh(); } } }),
         el("div", { class: "pbx-settings-group-title", text: "GitHub 私有备份（可选）" }),
@@ -748,23 +758,37 @@ export class App {
     let text = rawText;
     let varValues: Record<string, string> | null = null;
     let varSpecs: VariableSpec[] = [];
+    // {{$selection}} 与扩展同口径（B2）：输入框手动选区快照优先，其次页面选区
+    const selectionText = selection?.selectedText
+      || this.doc.getSelection?.()?.toString()
+      || "";
     if (!opts.skipVariables) {
       varSpecs = promptableVariables(text);
-      if (varSpecs.length && card.manualVars !== false) {
-        varValues = await this.askVariables(card, text, varSpecs);
+      const mustPrompt = varSpecs.length > 0
+        && (card.manualVars !== false || varSpecs.some((v) => v.required));
+      if (mustPrompt) {
+        varValues = await this.askVariables(card, text, varSpecs, selectionText);
         if (!varValues) return false;
-        text = fillVariables(text, varValues);
+        text = fillVariables(text, varValues, new Date(), selectionText);
       } else {
         // 无需填写变量或 manualVars=false：只自动填系统宏，其余占位原样
-        text = applySystemMacros(text);
+        text = applySystemMacros(text, new Date(), selectionText);
       }
     }
+    // 收尾统一口径：剥秘密注释、{cursor} 落点、Profile 前缀（预览原文填入同样生效，
+    // 但预览不替换变量/宏的既有语义不变）
+    const finalized = finalizeInsertText(text, {
+      profile: this.ui.profilePrefix,
+      profileEnabled: this.ui.profileEnabled,
+    });
+    text = finalized.text;
+    const cursorOffset = finalized.cursorOffset;
     const mode = opts.mode ?? (opts.keepFocus
       ? (composerIsEmpty(composer) ? "replace" : "append")
       : await this.decideInsertMode(composer));
     if (!mode) return false;
     const existingBefore = composerText(composer);
-    let result = insertIntoComposer(composer, text, mode, selection);
+    let result = insertIntoComposer(composer, text, mode, selection, cursorOffset);
     if (!result.ok) {
       // 延迟复检：宿主编辑器可能异步重渲染，稍等再读一次；
       // 插入文本已在场（规范化判定）报成功，绝不复制兜底误报失败
@@ -820,6 +844,7 @@ export class App {
     card: Card,
     fullText: string,
     specs: VariableSpec[],
+    selectionText = "",
   ): Promise<Record<string, string> | null> {
     const t = this.t;
     const remembered = loadVarMemory(this.storage, card.id);
@@ -838,7 +863,10 @@ export class App {
         return values;
       };
       const syncPreview = () => {
-        preview.textContent = fillVariables(fullText, currentValues());
+        preview.textContent = finalizeInsertText(
+          fillVariables(fullText, currentValues(), new Date(), selectionText),
+          { profile: this.ui.profilePrefix, profileEnabled: this.ui.profileEnabled },
+        ).text;
       };
       for (const spec of specs) {
         if (spec.kind === "choice" && spec.options?.length) {
@@ -856,7 +884,7 @@ export class App {
             read: () => select.value,
             focus: () => select.root.focus(),
             node: el("div", { class: "pbx-var-field" }, [
-              el("label", { class: "pbx-label", text: spec.name }),
+              el("label", { class: "pbx-label", text: spec.required ? `${spec.name} *` : spec.name }),
               select.root,
             ]),
           });
@@ -875,7 +903,7 @@ export class App {
             read: () => input.value,
             focus: () => input.focus(),
             node: el("div", { class: "pbx-var-field" }, [
-              el("label", { class: "pbx-label", text: spec.name }),
+              el("label", { class: "pbx-label", text: spec.required ? `${spec.name} *` : spec.name }),
               input,
             ]),
           });
@@ -888,15 +916,13 @@ export class App {
         overlay.close();
       };
       const submit = () => {
-        const values: Record<string, string> = {};
-        for (const field of fields) {
-          const value = field.read();
-          if (!value.trim()) {
-            error.textContent = t("var.required");
-            field.focus();
-            return;
-          }
-          values[field.spec.name] = value;
+        const values = currentValues();
+        // 必填拦截（B9）：只有 {{变量!}} 空填拦截，普通变量可留空
+        const missing = missingRequiredVariables(specs, values);
+        if (missing.length) {
+          error.textContent = t("var.requiredNamed", { names: missing.join("、") });
+          fields.find((f) => f.spec.name === missing[0])?.focus();
+          return;
         }
         finish(values);
       };
@@ -1806,11 +1832,6 @@ export function routeCategoryMessage(t: Translate, category: RouteProbeCategory)
   }[category];
   const text = t(key);
   return text === key ? `${t("mail.routeDown")} (${category})` : text;
-}
-
-/** 把 host 返回的固定错误码翻译成可读提示 */
-export function mailErrorMessage(t: Translate, status: number, code?: string): string {
-  return mailFailureMessage(t, classifyMailSendFailure({ status, code }), status, code);
 }
 
 // 发送失败文案映射已移至 core/mail.ts（可单测），此处 re-export 保持兼容

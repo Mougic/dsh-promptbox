@@ -29,6 +29,7 @@ import {
   remainingDays,
 } from "../../src/client/logic.ts";
 import { categoryDepth, safeCategoryUrl } from "./transfer-ext.ts";
+import { charCount, estimateTokens } from "../../src/core/prompt-features.ts";
 import { panelT, type PanelLocale } from "./panel-i18n.ts";
 import type { ContextMenuItem } from "./context-menu.ts";
 
@@ -63,9 +64,17 @@ const ICON_PATHS: Record<string, string> = {
   heart: '<path d="M12 20.5S3.5 15.5 3.5 9.3A4.8 4.8 0 0 1 12 6a4.8 4.8 0 0 1 8.5 3.3c0 6.2-8.5 11.2-8.5 11.2z"/>',
 };
 
+/**
+ * 图标 sprite（A5 减 DOM）：路径只在面板根部定义一次（ICON_SPRITE_HTML），
+ * 每处图标只剩一个 <svg><use> 节点，1000 卡列表不再重复内联 5000 份路径。
+ */
+export const ICON_SPRITE_HTML = `<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>${Object.entries(ICON_PATHS)
+  .map(([name, path]) => `<symbol id="pb-i-${name}" viewBox="0 0 24 24">${path}</symbol>`)
+  .join("")}</defs></svg>`;
+
 export function iconSvg(name: string, size = 15): string {
-  const path = ICON_PATHS[name] || "";
-  return `<svg class="pb-icon-svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  if (!ICON_PATHS[name]) return "";
+  return `<svg class="pb-icon-svg" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><use href="#pb-i-${name}"/></svg>`;
 }
 
 export interface ViewOpts {
@@ -318,6 +327,10 @@ export interface CardListOptions extends ViewOpts {
   /** 批量模式：显示复选框，点卡片切换选择 */
   batchMode?: boolean;
   selectedIds?: Set<string>;
+  /** 窗口化（A5）：只渲染前 limit 张，底部提示滚动加载；缺省全量 */
+  limit?: number;
+  /** 键盘选卡高亮下标（B8，-1/缺省无高亮） */
+  activeIndex?: number;
 }
 
 /**
@@ -334,8 +347,13 @@ export function cardListHtml(state: any, cards: any[], opts: CardListOptions): s
   // 避免每卡在全库线性查找（500 卡渲染 O(n²)→O(n)）。
   const byId = new Map<string, any>((state.cards || []).map((c: any) => [c.id, c]));
   const scopeOf = (c: any) => (c.sourceCardId && byId.has(c.sourceCardId) ? [c, byId.get(c.sourceCardId)] : [c]);
-  return cards
-    .map((c: any) => {
+  const total = cards.length;
+  const shown = opts.limit === undefined ? cards : cards.slice(0, Math.max(0, opts.limit));
+  const footer = shown.length < total
+    ? `<div class="pb-window-more" data-window-more>${escapeHtml(t("windowMore", { shown: shown.length, total }))}</div>`
+    : "";
+  return shown
+    .map((c: any, index: number) => {
       const fav = c.categoryId === "cat_quick" || opts.favoriteIds.has(c.id);
       const badges = [...cardBadges(c, locale), ...cardTags(c, locale, state.categories)].slice(0, 4);
       const title = cardTitle(c, locale, scopeOf(c));
@@ -345,9 +363,10 @@ export function cardListHtml(state: any, cards: any[], opts: CardListOptions): s
       return `<div class="pb-swipe" data-id="${eid}">
         <div class="pb-swipe-bg pb-swipe-left"><button class="pb-swipe-action fav" data-action="favorite" data-id="${eid}">${iconSvg("heart", 16)}<span>${escapeHtml(fav ? t("unfavorite") : t("favorite"))}</span></button></div>
         <div class="pb-swipe-bg pb-swipe-right"><button class="pb-swipe-action edit" data-action="edit" data-id="${eid}">${iconSvg("pencil", 16)}<span>${escapeHtml(t("edit"))}</span></button><button class="pb-swipe-action danger" data-action="delete" data-id="${eid}">${iconSvg("trash", 16)}<span>${escapeHtml(t("delete"))}</span></button></div>
-        <div class="pb-card${selected ? " is-selected" : ""}" data-id="${eid}">
+        <div class="pb-card${selected ? " is-selected" : ""}${index === opts.activeIndex ? " is-active" : ""}" data-id="${eid}" data-index="${index}"${index === opts.activeIndex ? ' aria-current="true"' : ""}>
         <div class="pb-card-head">
           ${opts.batchMode ? `<input type="checkbox" class="pb-batch-check" data-action="batch-toggle" data-id="${eid}" aria-label="${escapeHtml(t("selectCard"))}"${selected ? " checked" : ""}>` : ""}
+          ${c.conflictOf ? `<span class="pb-conflict-dot" title="同步冲突另存版：与原卡内容不同，请保留一份后删除另一份" aria-label="同步冲突另存版"></span>` : ""}
           <button class="pb-card-title" data-action="${opts.batchMode ? "batch-toggle" : "fill"}" data-id="${eid}" title="${etitle}">${etitle}</button>
           <button class="pb-icon${fav ? " fav" : ""}" data-action="favorite" data-id="${eid}" title="${escapeHtml(fav ? t("unfavorite") : t("favorite"))}">${fav ? "♥" : "♡"}</button>
           <button class="pb-icon" data-action="preview" data-id="${eid}" title="${escapeHtml(t("preview"))}" aria-label="${escapeHtml(t("preview"))}">${iconSvg("eye", 16)}</button>
@@ -358,7 +377,7 @@ export function cardListHtml(state: any, cards: any[], opts: CardListOptions): s
         </div>
       </div>`;
     })
-    .join("");
+    .join("") + footer;
 }
 
 /** 收藏夹链接列表：地球图标 + 标题 + 域名，点击新窗口打开；搜索结果带 🔗 标记 */
@@ -394,7 +413,7 @@ export function batchBarHtml(count: number, opts: ViewOpts = {}): string {
 /** 变量填充表单：默认值预填、单选自定义下拉、系统宏说明（解析口径来自 client/logic parseVariables） */
 export function variableFormHtml(
   card: any,
-  specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[] }>,
+  specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[]; required?: boolean }>,
   remembered: Record<string, string>,
   prompt = "",
   opts: ViewOpts & { insertLabel?: string; title?: string } = {},
@@ -405,13 +424,13 @@ export function variableFormHtml(
     .map((spec) => {
       const value = remembered[spec.name] ?? spec.defaultValue ?? "";
       if (spec.kind === "choice" && spec.options?.length) {
-        return `<div class="pb-field"><span>${escapeHtml(spec.name)}</span>${dropdownHtml({
+        return `<div class="pb-field"><span>${escapeHtml(spec.name)}${spec.required ? ` <span class="pb-required" title="${escapeHtml(t("requiredMark"))}">*</span>` : ""}</span>${dropdownHtml({
           selectAttrs: `data-var="${escapeHtml(spec.name)}"`,
           value: value || spec.options[0],
           options: spec.options.map((o) => ({ value: o, label: o })),
         })}</div>`;
       }
-      return `<label class="pb-field"><span>${escapeHtml(spec.name)}</span><input data-var="${escapeHtml(spec.name)}" value="${escapeHtml(value)}" placeholder="${spec.defaultValue ? escapeHtml(t("varDefault", { value: spec.defaultValue })) : escapeHtml(t("varPlaceholder"))}"></label>`;
+      return `<label class="pb-field"><span>${escapeHtml(spec.name)}${spec.required ? ` <span class="pb-required" title="${escapeHtml(t("requiredMark"))}">*</span>` : ""}</span><input data-var="${escapeHtml(spec.name)}"${spec.required ? ' data-required="1"' : ""} value="${escapeHtml(value)}" placeholder="${spec.defaultValue ? escapeHtml(t("varDefault", { value: spec.defaultValue })) : escapeHtml(t("varPlaceholder"))}"></label>`;
     })
     .join("");
   return `<div class="pb-sheet" data-sheet="vars">
@@ -452,6 +471,7 @@ export function previewHtml(state: any, card: any, insertLabel: string, opts: Pr
   return `<div class="pb-sheet" data-sheet="preview">
     ${sheetHeadHtml(`${escapeHtml(cardTitle(card, locale, state.cards))}<span class="pb-dirty-dot" data-preview-dirty title="${escapeHtml(t("previewDirty"))}"${dirty ? "" : " hidden"}></span>`, locale)}
     <textarea class="pb-preview-edit" id="pb-preview-text" rows="10" aria-label="${escapeHtml(t("fieldPrompt"))}">${escapeHtml(draft)}</textarea>
+    <div class="pb-char-count" data-char-count aria-live="polite">${escapeHtml(t("charCount", { chars: charCount(draft), tokens: estimateTokens(draft) }))}</div>
     <div class="pb-save-modes" data-preview-save-modes${dirty ? "" : " hidden"}>
       ${radio("once", t("previewSaveOnce"), true)}
       ${radio("overwrite", t("previewSaveOverwrite"), false)}
@@ -489,7 +509,7 @@ export function editorHtml(state: any, card: any | null, opts: EditorOpts = {}):
     <label class="pb-field"><span>${escapeHtml(t("fieldTitle"))}</span><input id="pb-edit-title" value="${escapeHtml(title)}" placeholder="${escapeHtml(t("titleRequired"))}"></label>
     <div class="pb-field"><span>${escapeHtml(t("fieldCategory"))}</span>${dropdownHtml({ id: "pb-edit-category", value: categoryValue, options: catOptions })}</div>
     <label class="pb-field"><span>${escapeHtml(t("fieldTags"))}</span><input id="pb-edit-tags" value="${escapeHtml((card ? cardTags(card, locale, state.categories) : []).join(", "))}" placeholder="${escapeHtml(t("tagsPlaceholder"))}"></label>
-    <label class="pb-field"><span>${escapeHtml(t("fieldPrompt"))}</span><textarea id="pb-edit-prompt" rows="8" placeholder="${escapeHtml(t("promptPlaceholder"))}">${escapeHtml(prompt)}</textarea></label>
+    <label class="pb-field"><span>${escapeHtml(t("fieldPrompt"))}</span><textarea id="pb-edit-prompt" rows="8" placeholder="${escapeHtml(t("promptPlaceholder"))}">${escapeHtml(prompt)}</textarea><span class="pb-char-count" data-char-count aria-live="polite">${escapeHtml(t("charCount", { chars: charCount(prompt), tokens: estimateTokens(prompt) }))}</span></label>
     <div class="pb-polish-row">
       <button class="pb-btn" data-action="polish">${escapeHtml(t("polish"))}</button>
       <span class="pb-note">${escapeHtml(t("polishNote"))}</span>
@@ -643,6 +663,12 @@ export interface SettingsOpts extends ViewOpts {
   };
   /** 已展开的折叠区 id（重渲染/重开设置保留，v3.5.1） */
   expandedFolds?: string[];
+  /** 输入与填入（B1/C7）：内联唤起开关/触发词、Profile 前缀、重复卡检测 */
+  inlineEnabled?: boolean;
+  inlineTrigger?: string;
+  profileEnabled?: boolean;
+  profilePrefix?: string;
+  duplicateCheck?: boolean;
 }
 
 /**
@@ -986,6 +1012,40 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
         t("advancedSection"),
         "",
         item(
+          "内联 唤起 inline trigger 输入框",
+          `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(t("inlineLabel"))}</span>
+        ${switchHtml("toggle-inline", opts.inlineEnabled !== false, t("inlineLabel"))}
+      </div>`,
+          { level: 2, fold: "general-advanced" },
+        ) +
+          item(
+            "触发词 trigger 内联 inline",
+            `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(t("inlineTriggerLabel"))}</span>
+        <input class="pb-custom-host" id="pb-inline-trigger" value="${escapeHtml(opts.inlineTrigger || "//")}" maxlength="8" aria-label="${escapeHtml(t("inlineTriggerLabel"))}">
+      </div>
+      ${sub(t("inlineNote"))}`,
+            { level: 2, fold: "general-advanced" },
+          ) +
+          item(
+            "profile 前缀 全局 global prefix",
+            `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(t("profileLabel"))}</span>
+        ${switchHtml("toggle-profile", Boolean(opts.profileEnabled), t("profileLabel"))}
+      </div>
+      <div class="pb-setting-row"><input class="pb-custom-host" id="pb-profile-prefix" value="${escapeHtml(opts.profilePrefix || "")}" placeholder="${escapeHtml(t("profilePlaceholder"))}" aria-label="${escapeHtml(t("profileLabel"))}"></div>`,
+            { level: 2, fold: "general-advanced" },
+          ) +
+          item(
+            "重复 duplicate 检测 check 卡片",
+            `<div class="pb-setting-row">
+        <span class="pb-setting-label">${escapeHtml(t("duplicateCheckLabel"))}</span>
+        ${switchHtml("toggle-duplicate-check", Boolean(opts.duplicateCheck), t("duplicateCheckLabel"))}
+      </div>`,
+            { level: 2, fold: "general-advanced" },
+          ) +
+        item(
           "外观 入口 位置 重置 appearance entry position reset",
           `<div class="pb-setting-actions">
       <button class="pb-btn" data-action="reset-entry-position">${escapeHtml(t("resetEntryPosition"))}</button>
@@ -1071,7 +1131,7 @@ export function settingsHtml(opts: SettingsOpts = {}): string {
 
 /** 变量表单初始值：记忆 > 默认值 > 单选第一项（与 DSH 插件口径一致） */
 export function initialVarValues(
-  specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[] }>,
+  specs: Array<{ name: string; kind: string; defaultValue?: string; options?: string[]; required?: boolean }>,
   remembered: Record<string, string>,
 ): Record<string, string> {
   const values: Record<string, string> = {};
@@ -1113,6 +1173,25 @@ export function variablePreviewHtml(
   });
 }
 
+/** 帮助 sheet（B8 与 DSH 帮助对齐：键盘选卡/? 唤起/内联触发/新语义） */
+export function helpHtml(opts: ViewOpts = {}): string {
+  const locale = localeOf(opts);
+  const t = panelT(locale);
+  const rows: Array<[string, string]> = [
+    ["↑ ↓ / Enter", t("helpMove")],
+    ["?", t("helpSearch")],
+    [t("inlineTriggerLabel"), t("helpInline")],
+    ["Esc", t("escNote")],
+    ["{cursor}", locale === "en" ? "Caret lands at {cursor} after insert" : "填入后光标落到 {cursor} 处"],
+    ["{{变量!}}", locale === "en" ? "Required variable; empty submit is blocked" : "必填变量，空填拦截；普通变量可留空"],
+    ["<!-- secret: … -->", locale === "en" ? "Secret comments are stripped on insert" : "秘密注释填入时自动剥离"],
+  ];
+  return `<div class="pb-sheet" data-sheet="help">
+    ${sheetHeadHtml(escapeHtml(t("helpTitle")), locale)}
+    ${rows.map(([k, v]) => `<div class="pb-help-row"><span class="pb-help-key">${escapeHtml(k)}</span><span>${escapeHtml(v)}</span></div>`).join("")}
+  </div>`;
+}
+
 /** 右键/长按菜单 HTML（苹果风浮层，定位由 panel.ts 钳制后写入 left/top） */
 export function contextMenuHtml(items: ContextMenuItem[]): string {
   return items
@@ -1124,127 +1203,9 @@ export function contextMenuHtml(items: ContextMenuItem[]): string {
     .join("");
 }
 
-// ---------- 手势纯判定（panel.ts 事件层调用，可单测） ----------
-
-/** 卡片滑动露出宽度：右滑收藏 84px、左滑编辑+删除 144px */
-export const SWIPE_FAV_WIDTH = 84;
-export const SWIPE_EDIT_DELETE_WIDTH = 144;
-
-/**
- * 滑动松手判定（苹果式）：轻滑停在露出态等点按；滑过最大行程一半
- * （右滑行程上限 120、左滑 180）松手执行主要操作（右滑=收藏、左滑=删除）；
- * 滑回原位附近取消。
- */
-export function swipeOutcome(dx: number): "favorite" | "delete" | "reveal-left" | "reveal-right" | "cancel" {
-  if (dx > 60) return "favorite";
-  if (dx < -90) return "delete";
-  if (dx > 24) return "reveal-left";
-  if (dx < -24) return "reveal-right";
-  return "cancel";
-}
-
-/** sheet 顶部拖动下滑关闭阈值（px） */
-export const SHEET_CLOSE_DY = 80;
-export function sheetDragShouldClose(dy: number): boolean {
-  return dy > SHEET_CLOSE_DY;
-}
-
-/** 列表顶部下拉刷新阈值（px） */
-export const PULL_REFRESH_DY = 64;
-export function pullRefreshShouldTrigger(dy: number): boolean {
-  return dy > PULL_REFRESH_DY;
-}
-
-// ---------- v3.5：标签展示 / sheet 逐级退 / 长按拖动纯判定（panel.ts 事件层调用） ----------
-
-/**
- * 标签 chips 展示集：全部标签截断 limit 个，但已选标签必须都在场——
- * 否则选满截断外的标签后无处点按取消（只能全清）。已选缺席的补在末尾。
- */
-export function tagChipsForDisplay(
-  allTags: string[],
-  selected: Iterable<string>,
-  limit = 24,
-): string[] {
-  const shown = [...new Set(allTags)].slice(0, Math.max(0, limit));
-  for (const tag of selected) if (tag && !shown.includes(tag)) shown.push(tag);
-  return shown;
-}
-
-/**
- * sheet 导航栈：从子界面打开新子界面时把当前页压栈（如设置→子页），
- * 返回/Esc/下滑只退一级（子页→设置→列表/面板），不直接关面板。
- * 从列表打开、或打开同页（重复点设置齿轮）不压栈。
- */
-export function pushSheetStack<T extends { kind: string }>(
-  stack: T[],
-  from: T,
-  to: T,
-  keyOf: (sheet: T) => string,
-): T[] {
-  if (from.kind === "list" || to.kind === "list") return stack;
-  if (keyOf(from) === keyOf(to)) return stack;
-  return [...stack, from];
-}
-
-/** 退一级：返回上一页与新栈；栈空时 target=null（调用方回列表） */
-export function popSheetStack<T>(stack: T[]): { stack: T[]; target: T | null } {
-  if (!stack.length) return { stack, target: null };
-  return { stack: stack.slice(0, -1), target: stack[stack.length - 1] };
-}
-
-/** 把 draggedId 移到 targetId 之前/之后，返回新顺序；任一 id 不在场或相同则原样返回 */
-export function reorderIds(
-  ids: string[],
-  draggedId: string,
-  targetId: string,
-  before: boolean,
-): string[] {
-  if (draggedId === targetId || !ids.includes(draggedId) || !ids.includes(targetId)) {
-    return [...ids];
-  }
-  const rest = ids.filter((id) => id !== draggedId);
-  const at = rest.indexOf(targetId) + (before ? 0 : 1);
-  rest.splice(at, 0, draggedId);
-  return rest;
-}
-
-/** 与相邻项交换（右键菜单上移/下移替补入口）；越界原样返回 */
-export function stepReorderIds(ids: string[], id: string, delta: -1 | 1): string[] {
-  const at = ids.indexOf(id);
-  const swap = at + delta;
-  if (at < 0 || swap < 0 || swap >= ids.length) return [...ids];
-  const next = [...ids];
-  [next[at], next[swap]] = [next[swap], next[at]];
-  return next;
-}
-
-/** 卡片可否拖入该分类：与 store.moveCard 口径一致（全部/收藏夹文件夹不可） */
-export function canDropCardOnCategory(cat: any): boolean {
-  return Boolean(cat) && cat.kind !== "bookmark-folder" && cat.builtin !== "all";
-}
-
-/**
- * 分类可否长按拖动排序：内置快捷/全部/新导入位置固定不可拖，
- * 收藏夹文件夹不走卡片分类排序；预置与自定义可拖（只同级，见 categorySiblingIds）。
- */
-export function canReorderCategory(cat: any): boolean {
-  return (
-    Boolean(cat) &&
-    cat.kind !== "bookmark-folder" &&
-    cat.builtin !== "quick" &&
-    cat.builtin !== "all" &&
-    cat.builtin !== "import"
-  );
-}
-
-/** 同级可排序分类 id（同 parentId、按 order/name 排序）：拖动不跨级、不破坏层级 */
-export function categorySiblingIds(categories: any[], catId: string): string[] {
-  const cat = (categories || []).find((c: any) => c.id === catId);
-  if (!cat || !canReorderCategory(cat)) return [];
-  const parentId = cat.parentId || undefined;
-  return (categories || [])
-    .filter((c: any) => canReorderCategory(c) && (c.parentId || undefined) === parentId)
-    .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(String(b.name)))
-    .map((c: any) => c.id);
-}
+export {
+  SWIPE_FAV_WIDTH, SWIPE_EDIT_DELETE_WIDTH, swipeOutcome,
+  SHEET_CLOSE_DY, sheetDragShouldClose, PULL_REFRESH_DY, pullRefreshShouldTrigger,
+  tagChipsForDisplay, pushSheetStack, popSheetStack, reorderIds, stepReorderIds,
+  canDropCardOnCategory, canReorderCategory, categorySiblingIds,
+} from "./panel-gestures.ts";

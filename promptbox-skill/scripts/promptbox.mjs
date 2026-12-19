@@ -65,26 +65,36 @@ const cards = allCards();
 return cards.find(c => c.id === key) || cards.find(c => c.title === key)
 || cards.find(c => c.title.includes(key)) || null;
 }
-// 变量解析与插件 logic.ts parseVariables 同口径：去重保序，同名合并默认/选项，宏不算需填变量
+// 变量解析与插件 template-vars.ts parseVariables 同口径（阶段2 同步）：
+// 去重保序，同名合并默认/选项，{{$date}}/{{$time}}/{{$selection}} 宏不算需填变量，
+// {{变量!}} 必填（fill 缺值拦截报错），{cursor} 与秘密注释在 fill 输出时剥离。
 export function parseVars(text) {
 const out = [], byName = new Map(), re = /\{\{([^{}]*)\}\}/g; let m;
 while ((m = re.exec(text || ""))) {
 const raw = m[1].trim(); if (!raw) continue;
 let spec;
-if (raw === "$date" || raw === "$time") spec = { name: raw, kind: "macro", macro: raw.slice(1) };
+if (raw === "$date" || raw === "$time" || raw === "$selection") spec = { name: raw, kind: "macro", macro: raw.slice(1) };
 else {
 const eq = raw.indexOf("=");
 if (eq > 0) {
-const name = raw.slice(0, eq).trim(), rest = raw.slice(eq + 1).trim();
+let name = raw.slice(0, eq).trim(); const rest = raw.slice(eq + 1).trim();
+const required = name.endsWith("!") || name.endsWith("！");
+if (required) name = name.slice(0, -1).trim();
 if (!name) continue;
 if (rest.startsWith("[") && rest.endsWith("]")) {
 const options = rest.slice(1, -1).split("|").map(x => x.trim()).filter(Boolean);
-spec = options.length ? { name, kind: "choice", options } : { name, kind: "text" };
-} else spec = { name, kind: "text", defaultValue: rest };
-} else spec = { name: raw, kind: "text" };
+spec = options.length ? { name, kind: "choice", options, required } : { name, kind: "text", required };
+} else spec = { name, kind: "text", defaultValue: rest, required };
+} else {
+const required = raw.endsWith("!") || raw.endsWith("！");
+const name = required ? raw.slice(0, -1).trim() : raw;
+if (!name) continue;
+spec = { name, kind: "text", required };
+}
 }
 const prev = byName.get(spec.name);
 if (!prev) { byName.set(spec.name, spec); out.push(spec); continue; }
+if (spec.required) prev.required = true;
 if (prev.kind === "text" && !prev.defaultValue && spec.defaultValue) prev.defaultValue = spec.defaultValue;
 if (prev.kind === "text" && spec.kind === "choice") { prev.kind = "choice"; prev.options = spec.options; delete prev.defaultValue; }
 }
@@ -97,13 +107,21 @@ function macroValue(macro, now = new Date()) {
 const p = n => String(n).padStart(2, "0");
 return macro === "date" ? `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}` : `${p(now.getHours())}:${p(now.getMinutes())}`;
 }
+export function missingRequired(text, values) {
+return parseVars(text)
+.filter(v => v.required && v.kind === "text" && !String(v.defaultValue ?? "").trim())
+.filter(v => !String(values?.[v.name] ?? "").trim())
+.map(v => v.name);
+}
 export function fillText(text, values) {
 const specs = new Map(parseVars(text).map(v => [v.name, v]));
-return String(text || "").replace(/\{\{([^{}]*)\}\}/g, (whole, raw0) => {
+const filled = String(text || "").replace(/\{\{([^{}]*)\}\}/g, (whole, raw0) => {
 const raw = raw0.trim();
 if (raw === "$date" || raw === "$time") return macroValue(raw.slice(1));
+if (raw === "$selection") return String(values?.selection ?? "");
 const eq = raw.indexOf("=");
-const name = (eq > 0 ? raw.slice(0, eq) : raw).trim();
+let name = (eq > 0 ? raw.slice(0, eq) : raw).trim();
+if (name.endsWith("!") || name.endsWith("！")) name = name.slice(0, -1).trim();
 if (!name) return whole;
 if (Object.prototype.hasOwnProperty.call(values, name)) return String(values[name] ?? "");
 const spec = specs.get(name);
@@ -111,11 +129,18 @@ if (spec?.kind === "choice" && spec.options?.length) return spec.options[0];
 if (spec?.defaultValue !== undefined) return spec.defaultValue;
 return whole;
 });
+// 与插件 finalizeInsertText 同口径：剥秘密注释、移除 {cursor}、可选 Profile 前缀
+const stripped = filled
+.replace(/<!--\s*(?:secret|private|秘密|私密)\s*[:：][\s\S]*?-->/gi, "")
+.replace(/\{cursor\}|\{\{\s*\$cursor\s*\}\}/g, "");
+const profile = String(values?.profile ?? "").trim();
+return profile && !stripped.startsWith(profile) ? profile + "\n\n" + stripped.replace(/^\n+/, "") : stripped;
 }
 function describeVar(v) {
-if (v.kind === "choice") return `{{${v.name}=[${v.options.join("|")}]}}（单选，默认 ${v.options[0]}）`;
-if (v.defaultValue !== undefined) return `{{${v.name}=${v.defaultValue}}}（默认 ${v.defaultValue}）`;
-return `{{${v.name}}}`;
+const mark = v.required ? "（必填）" : "";
+if (v.kind === "choice") return `{{${v.name}=[${v.options.join("|")}]}}（单选，默认 ${v.options[0]}）${mark}`;
+if (v.defaultValue !== undefined) return `{{${v.name}=${v.defaultValue}}}（默认 ${v.defaultValue}）${mark}`;
+return `{{${v.name}${v.required ? "!" : ""}}}${mark}`;
 }
 function fail(msg) { console.error("错误：" + msg); process.exit(1);}
 function parseOpts(args) {
@@ -174,6 +199,8 @@ break;
 case "fill": {
 const c = findCard(pos.join(" ")); if (!c) fail(`找不到卡片：${pos.join(" ")}`);
 const rawText = opts.lang === "en" && c.promptEn? c.promptEn: c.prompt;
+const missing = missingRequired(rawText, opts);
+if (missing.length) fail(`必填变量未填：${missing.join("、")}（用 --${missing[0]}=值 补齐）`);
 const text = fillText(rawText, opts);
 console.log(text);
 const left = extractVars(text);
@@ -353,7 +380,7 @@ list 按分类列全部卡片
 search <关键词> 搜标题/标签/正文
 show <标题或id> [--lang=en] 看卡片全文
 vars <标题或id> 列 {{变量}}
-fill <标题或id> --变量=值... 输出填好的提示词（默认值/单选首项/{{$date}} {{$time}} 宏自动填，未填普通变量保留占位）
+fill <标题或id> --变量=值... 输出填好的提示词（默认值/单选首项/{{$date}} {{$time}} {{$selection}} 宏自动填，--selection=选中文本，--profile=全局前缀；{{变量!}} 必填缺值报错，未填普通变量保留占位，{cursor}/秘密注释剥离）
 add --title= --prompt= [--category=] [--tags=a,b] 新增自定义卡
 edit <标题或id> --title=/--prompt=/--tags= 改自定义卡
 remove <标题或id> 删自定义卡

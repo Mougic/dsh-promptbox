@@ -1,0 +1,58 @@
+name: Bug 报告
+description: 报告 PromptBox 的问题（DSH 插件或浏览器扩展）
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **切勿粘贴** GitHub Token、配对码/令牌、邮箱授权码、个人卡片正文或备份文件。
+        程序生成的「复制同步诊断 / 复制诊断」已脱敏，可以直接粘贴。安全漏洞请看 SECURITY.md。
+  - type: dropdown
+    id: surface
+    attributes:
+      label: 出问题的是哪一端
+      options:
+        - DSH 插件
+        - 浏览器扩展（Chrome/Edge）
+        - 浏览器扩展（Firefox）
+        - promptbox-skill
+        - 双端同步
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: PromptBox 版本号
+      description: 设置 → 关于 里查看，如 v3.6.0；双仓同版本号
+      placeholder: "v3.6.0"
+    validations:
+      required: true
+  - type: input
+    id: site
+    attributes:
+      label: 站点 / 环境
+      description: 扩展填站点域名（如 chatgpt.com）；DSH 填 DSH 版本与浏览器
+      placeholder: "chatgpt.com / Chrome 140"
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开……
+        2. 点击……
+        3. 看到……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: 诊断文本（粘贴区）
+      description: 设置里「复制同步诊断」或邮件「复制诊断」的输出（已脱敏）；没有可留空。再次提醒：不要贴 Token/配对码/授权码
+      render: text

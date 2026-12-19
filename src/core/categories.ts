@@ -19,11 +19,6 @@ export function normalizeCategoryUrl(raw: unknown): string | null {
   }
 }
 
-/** 用户填写了链接但不合法时为 true（空 = 不挂链接，合法） */
-export function isInvalidCategoryUrl(raw: unknown): boolean {
-  return String(raw ?? "").trim() !== "" && normalizeCategoryUrl(raw) === null;
-}
-
 export function categoryMap(categories: Category[]): Map<string, Category> {
   return new Map((categories || []).map((c) => [c.id, c]));
 }
@@ -207,12 +202,4 @@ export function flattenCategoryTree(categories: Category[], roots?: Category[]):
     for (const cat of categories || []) if (!seen.has(cat.id)) walk(cat, 1);
   }
   return out;
-}
-
-/** 分类路径名（根→自身），如 ["学习", "语言", "英语"] */
-export function categoryPath(categories: Category[], id: string): string[] {
-  const byId = categoryMap(categories);
-  const self = byId.get(id);
-  if (!self) return [];
-  return [...categoryAncestors(categories, id).reverse().map((c) => c.name), self.name];
 }

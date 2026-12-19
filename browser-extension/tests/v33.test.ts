@@ -6,7 +6,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   addCustomSite,
-  applySelectionMacro,
   buildMailto,
   buildQuickMenu,
   customScriptId,
@@ -174,8 +173,8 @@ test("键盘快捷键 Alt+Shift+P：组合严格匹配", () => {
 });
 
 test("{{$selection}} 选区宏：自动带选区、无选区为空、不弹窗", () => {
-  assert.equal(applySelectionMacro("改写：{{$selection}}", "原文"), "改写：原文");
-  assert.equal(applySelectionMacro("改写：{{$selection}}", ""), "改写：");
+  assert.equal(applySystemMacros("改写：{{$selection}}", new Date(), "原文"), "改写：原文");
+  assert.equal(applySystemMacros("改写：{{$selection}}", new Date(), ""), "改写：");
   assert.equal(applySystemMacros("{{$selection}} {{$date}}", new Date(2026, 0, 2), "选区"), "选区 2026-01-02");
   assert.equal(fillVariables("{{主题}} {{$selection}}", { 主题: "周报" }, new Date(), "片段"), "周报 片段");
   // 选区宏不是需填写变量

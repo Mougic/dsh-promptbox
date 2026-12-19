@@ -13,6 +13,7 @@ import {
 import { PLUGIN_VERSION_STRING, compareVersions } from "../core/version.ts";
 import { appleSelect, confirmDialog, dialogHead, el, icon, iconButton, mountTopLayer, openMenu, openOverlay, placePopover, promptDialog, toast, variableHelpButton, watchPopover, type ToastOptions } from "./ui.ts";
 import { MAX_CATEGORY_DEPTH, categoryDepth, childCategories, descendantIds } from "../core/categories.ts";
+import { findDuplicateCards } from "../core/prompt-features.ts";
 import { linkDomain } from "../core/bookmarks.ts";
 import type { Snapshot } from "../core/backups.ts";
 
@@ -972,6 +973,12 @@ export class Panel {
     if (!badges.childElementCount) badges.remove();
 
     const titleRow = el("div", { class: "pbx-card-title" }, [
+      ...(card.conflictOf
+        ? [el("span", {
+            class: "pbx-conflict-dot",
+            attrs: { title: "同步冲突另存版：与原卡内容不同，请保留一份后删除另一份", "aria-label": "同步冲突另存版" },
+          })]
+        : []),
       el("span", { class: "pbx-card-name" }, [highlight(title, this.query)]),
     ]);
     titleRow.addEventListener("contextmenu", (ev) => { ev.preventDefault(); this.openCardMenu(titleRow, card); });
@@ -1218,11 +1225,7 @@ export class Panel {
         const at = ids.indexOf(targetId);
         if (at < 0) return; // 不是同级：不跨层级
         ids.splice(at, 0, cat.id);
-        ids.forEach((id, i) => {
-          const c = stateOf(this.host).categories.find((x) => x.id === id);
-          if (c) c.order = (i + 1) * 100;
-        });
-        this.host.store.save();
+        this.host.store.reorderCategories(ids);
         this.render();
       };
       const cleanup = () => {
@@ -1750,16 +1753,12 @@ export class Panel {
 
   // #11 置顶固定：卡片钉列表顶部，分类钉导航顶部；取消后恢复参与排序
   private togglePinCard(card: Card): void {
-    card.pinned = !card.pinned;
-    this.host.store.save();
+    this.host.store.togglePinCard(card.id);
     this.render();
   }
 
   private togglePinCategory(cat: Category): void {
-    const target = stateOf(this.host).categories.find((c) => c.id === cat.id);
-    if (!target) return;
-    target.pinned = !target.pinned;
-    this.host.store.save();
+    this.host.store.togglePinCategory(cat.id);
     this.render();
   }
 
@@ -1964,14 +1963,9 @@ export class Panel {
     const index = siblings.findIndex((c) => c.id === cat.id);
     const target = siblings[index + delta];
     if (!target) return;
-    const a = stateOf(this.host).categories.find((c) => c.id === cat.id);
-    const b = stateOf(this.host).categories.find((c) => c.id === target.id);
-    if (!a || !b) return;
-    const tmp = a.order;
-    a.order = b.order;
-    b.order = tmp;
-    if (a.order === b.order) a.order += delta;
-    this.host.store.save();
+    const ids = siblings.map((c) => c.id);
+    [ids[index], ids[index + delta]] = [ids[index + delta], ids[index]];
+    this.host.store.reorderCategories(ids);
     this.render();
   }
 
@@ -2092,6 +2086,39 @@ export class Panel {
               this.render();
             },
           }),
+          row(t("settings.profile"), {
+            checked: Boolean(this.host.ui.profileEnabled),
+            subtitle: t("settings.profileSub"),
+            onSelect: () => {
+              this.host.ui.profileEnabled = !this.host.ui.profileEnabled;
+              this.host.saveUI();
+              overlay.close();
+              this.openSettings();
+            },
+          }),
+          row(t("settings.profileEdit"), {
+            value: (this.host.ui.profilePrefix || "").slice(0, 24),
+            onSelect: () => {
+              void promptDialog(
+                t("settings.profileEdit"), t("settings.profile"),
+                this.host.ui.profilePrefix || "", t("edit.save"), t("edit.cancel"),
+              ).then((value) => {
+                if (value === null) return;
+                this.host.ui.profilePrefix = value.slice(0, 2000);
+                this.host.saveUI();
+              });
+            },
+          }),
+          row(t("settings.duplicateCheck"), {
+            checked: Boolean(this.host.ui.duplicateCheck),
+            subtitle: t("settings.duplicateCheckSub"),
+            onSelect: () => {
+              this.host.ui.duplicateCheck = !this.host.ui.duplicateCheck;
+              this.host.saveUI();
+              overlay.close();
+              this.openSettings();
+            },
+          }),
         ]),
         group(t("settings.data"), [
           row(t("header.import"), { onSelect: closeThen(() => this.host.onImport()) }),
@@ -2133,91 +2160,7 @@ export class Panel {
   }
 }
 
-// ---------- #12 输入区快捷卡片条（与主面板共用同一份数据/卡片结构，仅 compact） ----------
-export function compactCard(host: PanelHost, card: Card, onInsert: (card: Card) => void): HTMLElement {
-  const title = cardTitle(card, host.locale, stateOf(host).cards);
-  const labels = [...cardBadges(card, host.locale), ...cardTags(card, host.locale, stateOf(host).categories)]
-    .map((v) => cleanTagLabel(v))
-    .filter((v, i, all) => v && all.indexOf(v) === i)
-    .slice(0, 2);
-  const node = el("button", {
-    class: "pbx-compact-card",
-    attrs: { type: "button", title, "aria-label": host.t("aria.card", { title }) },
-    on: { click: (ev: MouseEvent) => { ev.preventDefault(); onInsert(card); } },
-  }, [
-    el("span", { class: "pbx-compact-title", text: title }),
-    el("span", { class: "pbx-compact-badges" }, labels.map((label) => {
-      const badge = el("span", { class: "pbx-compact-badge", text: label });
-      const color = host.ui.tagColors?.[label];
-      if (color && /^#[0-9a-fA-F]{6}$/.test(color)) {
-        badge.style.color = color;
-        badge.style.borderColor = `${color}66`;
-        badge.style.background = `${color}22`;
-      }
-      return badge;
-    })),
-  ]);
-  node.addEventListener("contextmenu", (ev) => {
-    ev.preventDefault();
-    openMenu(node, [
-      { label: host.t("menu.edit"), onSelect: () => host.onEdit(card) },
-      { label: host.t("menu.copy"), onSelect: () => { void navigator.clipboard?.writeText(localizedCardPrompt(card, host.locale, stateOf(host).cards) || ""); } },
-    ]);
-  });
-  return node;
-}
-
-export function quickStrip(host: PanelHost, onInsert: (card: Card) => void): HTMLElement {
-  const state = stateOf(host);
-  const cards = quickCards(state).slice(0, 24);
-  const strip = el("div", { class: "pbx-quickstrip", attrs: { "data-promptbox-root": "" } });
-  const viewport = el("div", { class: "pbx-quick-viewport", attrs: { role: "list" } });
-  if (cards.length) {
-    for (const card of cards) viewport.append(compactCard(host, card, onInsert));
-  } else {
-    // 空状态：说明卡片从哪来，点一下直接进面板收藏
-    viewport.append(el("button", {
-      class: "pbx-quick-empty",
-      attrs: { type: "button", title: host.t("quick.emptyHint") },
-      on: { click: () => host.onOpenPanel?.() },
-    }, [el("span", { text: host.t("quick.empty") })]));
-  }
-  const scroll = (direction: number) => viewport.scrollBy({ left: direction * Math.max(160, viewport.clientWidth * 0.7), behavior: "smooth" });
-  const previous = el("button", {
-    class: "pbx-icon-btn pbx-quick-arrow", attrs: { type: "button", title: host.t("quick.previous"), "aria-label": host.t("quick.previous") },
-    on: { click: () => scroll(-1) },
-  }, [icon("chevronRight")]);
-  const next = el("button", {
-    class: "pbx-icon-btn pbx-quick-arrow", attrs: { type: "button", title: host.t("quick.next"), "aria-label": host.t("quick.next") },
-    on: { click: () => scroll(1) },
-  }, [icon("chevronRight")]);
-  const create = el("button", {
-    class: "pbx-icon-btn pbx-quick-create",
-    attrs: { type: "button", title: host.t("quick.create"), "aria-label": host.t("quick.create") },
-    on: { click: () => host.onEdit(null) },
-  }, [icon("plus")]);
-  viewport.addEventListener("wheel", (ev) => {
-    if (!ev.deltaY) return;
-    ev.preventDefault();
-    viewport.scrollLeft += ev.deltaY;
-  }, { passive: false });
-  strip.addEventListener("keydown", (ev) => {
-    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
-    const options = Array.from(strip.querySelectorAll<HTMLElement>(".pbx-compact-card, .pbx-quick-create"));
-    const current = options.indexOf(document.activeElement as HTMLElement);
-    if (current < 0 || !options.length) return;
-    ev.preventDefault();
-    const nextIndex = (current + (ev.key === "ArrowRight" ? 1 : -1) + options.length) % options.length;
-    options[nextIndex].focus();
-    options[nextIndex].scrollIntoView({ block: "nearest", inline: "nearest" });
-  });
-  strip.append(previous, viewport, next, create);
-  if (!cards.length) {
-    previous.style.display = "none";
-    next.style.display = "none";
-  }
-  return strip;
-}
+export { compactCard, quickStrip } from "./views-quickstrip.ts";
 
 // ---------- 编辑 / 新建 / 另存为弹窗 ----------
 export interface EditorOptions {
@@ -2401,12 +2344,26 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
     manualVars: manualVarsSelect.value,
   });
 
-  const doSave = (): boolean => {
+  const doSave = async (): Promise<boolean> => {
     const title = titleInput.value.trim();
     if (!title) {
       errorLine.textContent = t("edit.title.required");
       titleInput.focus();
       return false;
+    }
+    if (host.ui.duplicateCheck) {
+      const dupIds = findDuplicateCards(host.store.state.cards, {
+        title, prompt: promptArea.value, excludeId: options.card?.id,
+      });
+      if (dupIds.length) {
+        const dup = host.store.state.cards.find((c) => c.id === dupIds[0]);
+        const yes = await confirmDialog(
+          t("settings.duplicateCheck"),
+          t("edit.duplicateWarn", { title: dup?.title || dupIds[0] }),
+          t("edit.save"), t("edit.cancel"),
+        );
+        if (!yes) return false;
+      }
     }
     const tags = tagInput.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
     const categoryId = categorySelect.value;
@@ -2451,7 +2408,7 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
 
   const saveBtn = el("button", { class: "pbx-btn pbx-btn-primary", attrs: { type: "button" }, text: t("edit.save") });
   saveBtn.addEventListener("click", () => {
-    if (doSave()) overlay.close();
+    void doSave().then((ok) => { if (ok) overlay.close(); });
   });
 
   requestClose = async () => {
@@ -2465,7 +2422,7 @@ export function openEditorDialog(host: EditorHost, options: EditorOptions, onDon
       { key: "save", label: t("edit.save"), primary: true },
     ]);
     if (pick === "discard") overlay.close();
-    else if (pick === "save" && doSave()) overlay.close();
+    else if (pick === "save" && await doSave()) overlay.close();
   };
 
   const body = el("div", { class: "pbx-dialog-body" }, [
@@ -2518,6 +2475,9 @@ export function openHelpDialog(t: Translate, latest?: string | null): void {
     ["← →", t("help.strip")],
     ["?", t("help.open")],
     ["Esc", t("help.escape")],
+    ["{cursor}", t("help.cursor")],
+    ["{{变量!}}", t("help.required")],
+    ["<!-- secret: … -->", t("help.secret")],
   ];
   const newer = !!latest && compareVersions(latest, PLUGIN_VERSION_STRING) > 0;
   const versionTag = newer ? latest! : PLUGIN_VERSION_STRING;

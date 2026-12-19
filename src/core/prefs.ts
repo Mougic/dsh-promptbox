@@ -37,6 +37,9 @@ export function defaultUI() {
     collapsedCategoryIds: [], // v3.2 侧栏收起的多级分类/收藏夹文件夹
     bookmarksCollapsed: false, // v3.2 收藏夹根节点收起
     bookmarksHidden: false, // v3.2 设置隐藏收藏夹区
+    profileEnabled: false, // C7 全局 Profile 前缀，默认关
+    profilePrefix: "",
+    duplicateCheck: false, // C7 重复卡检测，默认关不打扰
   };
 }
 

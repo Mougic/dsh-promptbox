@@ -1,4 +1,4 @@
-# PromptBox Browser Extension (v3.3.1)
+# PromptBox Browser Extension
 
 
 Standalone repo: [Mougic/promptbox-browser](https://github.com/Mougic/promptbox-browser) (MIT),
@@ -10,8 +10,10 @@ Browser extension edition of PromptBox: Manifest V3 for Chrome / Edge / Firefox.
 It injects a draggable "💡 提示词" (Prompt) entry on AI chat pages (drag to place it anywhere; it snaps to the nearest edge and remembers its position);
 clicking it opens a panel (categories / search / tags / quick favorites / preview /
 variable filling / create & edit) and inserts the selected card into the composer.
-Cards can auto-sync with the DSH plugin (v3.4 local direct connection + optional GitHub private backup); promptbox-skill interoperates via import/export files;
-there is no automatic sync.
+Cards auto-sync with the DSH plugin, together with language and category order only
+(local direct connection + optional GitHub private backup; all other settings stay
+per-device). Type `//` in the composer to invoke the picker inline.
+promptbox-skill interoperates via import/export files (no automatic sync).
 
 ## Manual installation (current distribution)
 
@@ -41,6 +43,23 @@ Two ways to install: **(1) GitHub source archive** — unzip and load `browser-e
 2. Click "Load Temporary Add-on" and select `dist-firefox/manifest.json`.
 3. Note: temporary add-ons are removed when Firefox restarts; permanent
    distribution requires Mozilla signing (AMO), not done in this release.
+
+## Updating (important: do not delete or move the folder)
+
+A manually loaded extension is identified by its **folder path**. Deleting the old
+folder, or unpacking a new version into a different folder and loading that, makes
+the browser treat it as a **new extension** — your cards, pairing and settings look
+lost (they still belong to the old extension entry).
+
+1. Export a JSON backup from the old version first (Settings → Data → Export).
+2. Unzip the new release **over the same folder** (same path; do not create a new
+   folder and do not remove/uninstall the extension first).
+3. Open `chrome://extensions` (Edge: `edge://extensions`) and click **Reload** on PromptBox.
+4. Refresh open AI chat pages and confirm the entry, cards and sync status are intact.
+5. Firefox temporary add-ons: overwrite the same folder, then load again.
+
+Already moved folders and data looks gone? Do not delete the old folder — reload the
+old extension, export JSON, and import it into the new one.
 
 ## Supported sites (7, config-driven adapters)
 
@@ -139,11 +158,18 @@ remembered locally (extension storage, never exported).
   Chrome/Edge builds are not in the stores; manual loading shows developer-mode UI.
 - The popup panel's primary action is copy (no composer in a popup);
   use the in-page entry for direct insertion.
-- **Card sync (v3.4)**: Settings → Card sync. Cards only (text/titles/categories/tags/favorites/variables), never settings. Local direct connection first (pair with a code from DSH Settings; reconciles when the panel opens, local cache while DSH is closed, last-writer-wins per card, tombstones prevent resurrection); GitHub private backup second (off by default; syncs `cards.json` to your private repo, one commit per sync; token stays on this device). Your data stays yours — sync needs no server of ours.
+- **Card sync**: Settings → Card sync. Cards (text/titles/categories/tags/favorites/pin & order/variables) plus only language and category order; site toggles, entry position and mail config stay per-device. Local direct connection first (pair with a code from DSH Settings; reconciles when the panel opens, local cache while DSH is closed, last-writer-wins per card, tombstones prevent resurrection); GitHub private backup second (off by default; syncs `cards.json` to your private repo, one commit per sync; token stays on this device). Your data stays yours — sync needs no server of ours.
 - Differences from the DSH plugin (host-only, cannot move): SMTP mail backup
   needs the DSH host — the extension uses export downloads + local snapshots;
   AI prompt formatting needs the host model — the extension uses the local
   template skeleton; the DSH backup-and-update command and host update hints
   become a GitHub Releases link in Settings; "save reply as prompt" becomes
-  the page-selection context menu. Drag sorting is not ported yet
-  (pinned + frequency ordering is aligned).
+  the page-selection context menu. Long-press drag reorders cards/categories in the main list; in search/filter views dragging into a category still works.
+
+## Privacy & feedback
+
+Local-first, no telemetry, no remote code; network only for local sync / GitHub
+private backup you enable. Tokens and pairing codes never enter synced data or
+diagnostics. See `SECURITY.md` at the repo root; when filing an issue include the
+version, site and sync diagnostic (**never paste tokens, pairing codes or mail
+authorization codes**). Changelog: [CHANGELOG.md](https://github.com/Mougic/dsh-promptbox/blob/main/CHANGELOG.md).

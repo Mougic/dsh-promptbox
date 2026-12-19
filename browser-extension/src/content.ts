@@ -23,6 +23,9 @@ import {
 } from "./ext-prefs.ts";
 import { extNamespace } from "./site-permissions.ts";
 import {
+  detectInlineTrigger, pickerStep, type InlineTriggerHit,
+} from "../../src/core/prompt-features.ts";
+import {
   ENTRY_POSITION_KEY,
   clampEntryPosition,
   defaultEntryPosition,
@@ -179,10 +182,27 @@ async function main(): Promise<void> {
           }
           return "";
         },
-        onInsert: async (text, mode) => {
+        onInsert: async (text, mode, _card, cursorOffset) => {
           const composer = findSiteComposer(document, adapter) || currentComposer;
           const existingBefore = composer ? composerText(composer) : undefined;
-          const outcome = await attemptInsert({ composer, text, mode, snapshot, doc: document });
+          // 内联唤起选中：只替换触发词+查询串，草稿其余部分原样保留（B1）
+          if (pendingInline && composer) {
+            const { hit, trigger } = pendingInline;
+            pendingInline = null;
+            const draft = composerText(composer);
+            const end = hit.start + trigger.length + hit.query.length;
+            const inlineSnapshot: ComposerSelection = {
+              el: composer.el, kind: composer.kind, manual: true,
+              start: hit.start, end, textLength: draft.length, range: null,
+              selectedText: draft.slice(hit.start, end),
+            };
+            const outcome = await attemptInsert({
+              composer, text, mode: "replace", snapshot: inlineSnapshot, cursorOffset, doc: document,
+            });
+            return outcome;
+          }
+          pendingInline = null;
+          const outcome = await attemptInsert({ composer, text, mode, snapshot, cursorOffset, doc: document });
           if (outcome.via === "composer" && composer) {
             setTimeout(() => {
               void recheckInserted({ composer, text, existingBefore, doc: document }).then((late) => {
@@ -402,6 +422,7 @@ async function main(): Promise<void> {
       if (quickMenu.style.display !== "none" && !marks.includes("menu") && !marks.includes("entry")) {
         hideQuickMenu();
       }
+      if (inlineState && !path.includes(inlinePicker)) hideInline();
       if (
         shouldCloseOnOutside({
           panelOpen,
@@ -457,9 +478,144 @@ async function main(): Promise<void> {
     }, 120);
   });
 
+  // ---- B1 输入框内联唤起：触发词（默认 //）→ picker 选卡 → 只替换触发段 ----
+  const inlinePicker = document.createElement("div");
+  inlinePicker.setAttribute("data-promptbox-inline", "1");
+  inlinePicker.style.cssText = [
+    "position:fixed", "z-index:2147483002", "display:none", "min-width:280px", "max-width:min(440px,92vw)",
+    "max-height:46vh", "overflow-y:auto", "padding:5px",
+    "background:rgba(255,255,255,.96)", "backdrop-filter:blur(18px) saturate(1.6)",
+    "border:1px solid rgba(0,0,0,.08)", "border-radius:12px",
+    "box-shadow:0 10px 32px rgba(0,0,0,.24)", "color:#1d1d1f", "font-size:13px",
+    "font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Microsoft YaHei',sans-serif",
+  ].join(";");
+  let inlineState: {
+    hit: InlineTriggerHit;
+    trigger: string;
+    candidates: Array<{ id: string; title: string; preview: string }>;
+    index: number;
+  } | null = null;
+  let pendingInline: { hit: InlineTriggerHit; trigger: string } | null = null;
+
+  const escapeInline = (text: string) =>
+    text.replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" })[c]!);
+
+  function hideInline(): void {
+    inlineState = null;
+    inlinePicker.style.display = "none";
+  }
+
+  function renderInline(): void {
+    if (!inlineState) return;
+    const { candidates, index } = inlineState;
+    inlinePicker.innerHTML = candidates.length
+      ? candidates.map((c, i) =>
+          `<button data-inline-id="${escapeInline(c.id)}" style="display:block;width:100%;text-align:left;border:0;cursor:pointer;padding:7px 10px;border-radius:8px;font-size:13px;color:inherit;background:${i === index ? "#e8f2fd" : "transparent"}">` +
+          `<span style="font-weight:600">${escapeInline(c.title)}</span>` +
+          `<span style="display:block;color:#6e6e73;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escapeInline(c.preview)}</span></button>`,
+        ).join("")
+      : `<div style="padding:9px 10px;color:#86868b">没有匹配的提示词卡片</div>`;
+    inlinePicker.style.display = "block";
+    const composer = currentComposer || findSiteComposer(document, adapter);
+    const rect = composer?.el.getBoundingClientRect();
+    if (rect) {
+      inlinePicker.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 300))}px`;
+      const pickerHeight = inlinePicker.getBoundingClientRect().height || 220;
+      inlinePicker.style.top = rect.top - pickerHeight - 8 > 8
+        ? `${rect.top - pickerHeight - 8}px`
+        : `${Math.min(rect.bottom + 8, window.innerHeight - pickerHeight - 8)}px`;
+    }
+  }
+
+  function chooseInline(id: string): void {
+    if (!inlineState) return;
+    pendingInline = { hit: inlineState.hit, trigger: inlineState.trigger };
+    hideInline();
+    snapshotSelection();
+    const p = ensurePanel();
+    // 有变量进面板变量界面（填入时 onInsert 按 pendingInline 只替换触发段）；
+    // 无变量直接内联填入，不开面板、草稿不丢
+    if (p.fillCardById(id)) setPanelOpen(true);
+  }
+
+  inlinePicker.addEventListener("pointerdown", (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLElement>("[data-inline-id]");
+    if (!btn) return;
+    event.preventDefault();
+    chooseInline(btn.dataset.inlineId || "");
+  });
+
+  function composerCursor(composer: Composer): { text: string; cursor: number } {
+    const text = composerText(composer);
+    const el = composer.el as any;
+    if (composer.kind === "textarea") {
+      return { text, cursor: typeof el.selectionStart === "number" ? el.selectionStart : text.length };
+    }
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount) {
+        const range = sel.getRangeAt(0);
+        const pre = document.createRange();
+        pre.selectNodeContents(el);
+        pre.setEnd(range.startContainer, range.startOffset);
+        return { text, cursor: pre.toString().length };
+      }
+    } catch { /* 落到文末 */ }
+    return { text, cursor: text.length };
+  }
+
+  document.addEventListener("input", (event) => {
+    try {
+      if ((event as InputEvent).isComposing) return;
+      const livePrefs = loadExtPrefs(handle.mirror);
+      if (!livePrefs.inlineEnabled) { hideInline(); return; }
+      const composer = findSiteComposer(document, adapter);
+      if (!composer || !(event.target instanceof Node) || !composer.el.contains(event.target as Node)) {
+        if (inlineState && event.target !== inlinePicker) hideInline();
+        return;
+      }
+      currentComposer = composer;
+      const { text, cursor } = composerCursor(composer);
+      const hit = detectInlineTrigger(text.slice(0, cursor), livePrefs.inlineTrigger);
+      if (!hit) { hideInline(); return; }
+      const candidates = ensurePanel().inlineCandidates(hit.query);
+      inlineState = {
+        hit,
+        trigger: livePrefs.inlineTrigger,
+        candidates,
+        index: candidates.length ? 0 : -1,
+      };
+      renderInline();
+    } catch {
+      hideInline();
+    }
+  }, true);
+
+  document.addEventListener("keydown", (event) => {
+    if (!inlineState) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      inlineState.index = pickerStep(
+        inlineState.index, inlineState.candidates.length, event.key === "ArrowDown" ? 1 : -1,
+      );
+      renderInline();
+    } else if (event.key === "Enter" && inlineState.index >= 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      chooseInline(inlineState.candidates[inlineState.index].id);
+    } else if (event.key === "Escape") {
+      // Esc 只关 picker，草稿（含触发词）原样保留
+      event.preventDefault();
+      event.stopPropagation();
+      hideInline();
+    }
+  }, true);
+
   document.body.appendChild(entry);
   document.body.appendChild(panelHost);
   document.body.appendChild(quickMenu);
+  document.body.appendChild(inlinePicker);
   applyEntryMode(entryMode);
   position = snapEntryPosition(position, entrySize(), viewport());
   applyPosition(false);
@@ -477,6 +633,7 @@ async function main(): Promise<void> {
         }
         if (!panelHost.isConnected) document.body.appendChild(panelHost);
         if (!quickMenu.isConnected) document.body.appendChild(quickMenu);
+        if (!inlinePicker.isConnected) document.body.appendChild(inlinePicker);
         if (currentComposer && !currentComposer.el.isConnected) {
           currentComposer = findSiteComposer(document, adapter);
         }

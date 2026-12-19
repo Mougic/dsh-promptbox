@@ -12,7 +12,7 @@
 ```bash
 npm run build      # 产出 lib/index.js 与 lib/client.js
 npm run typecheck  # tsc 双配置：host/核心 与 client 分开
-npm test           # node --test，89 项
+npm test           # node --test
 npm run verify     # manifest / patch / 产物 / id 一致性自检
 npm run pack       # npm pack --dry-run
 ```
@@ -48,6 +48,12 @@ npm run pack       # npm pack --dry-run
 | `src/tests/` | 单元测试与性能基准 |
 | `scripts/` | 构建与结构自检 |
 | `docs/` | 宿主对接矩阵、待确认问题 |
+
+## 安全与行为准则
+
+- 安全问题按 [SECURITY.md](SECURITY.md) 报告；Issue/PR 里切勿粘贴 Token、配对码、邮箱授权码或个人卡片内容。
+- 参与即同意 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+- 独立仓 promptbox-browser 是镜像：请向本仓提 PR，不要直接改独立仓（会被同步覆盖）。
 
 ## 提交信息
 

@@ -3,7 +3,7 @@
 //     1000 卡首屏派生（分类+筛选+排序）< 20ms；3000 卡窗口化首屏 < 60ms
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { searchCards, buildTagIndex, emptyState, Store } from "../core/store.ts";
+import { emptyState, Store } from "../core/store.ts";
 import { visibleCards, windowLimit } from "../client/logic.ts";
 
 function synthCards(n) {
@@ -24,29 +24,21 @@ function synthCards(n) {
   return cards;
 }
 
-test("1000 卡搜索 < 50ms", () => {
-  const cards = synthCards(1000);
-  const idx = buildTagIndex(cards);
+test("1000 卡搜索（visibleCards 真实路径）< 50ms", () => {
+  const state: any = { ...emptyState(), cards: synthCards(1000) };
   const t0 = performance.now();
-  for (let i = 0; i < 10; i++) searchCards(cards, "summary 通用", "标签1", idx);
+  for (let i = 0; i < 10; i++) {
+    visibleCards(state, { categoryId: "cat_all", query: "summary 通用", tag: "标签1", badge: "" }, "usage");
+  }
   const avg = (performance.now() - t0) / 10;
   assert.ok(avg < 50, "平均搜索耗时 " + avg.toFixed(2) + "ms 超出预算 50ms");
-});
-
-test("标签索引构建 < 50ms（1000 卡）", () => {
-  const cards = synthCards(1000);
-  const t0 = performance.now();
-  buildTagIndex(cards);
-  const cost = performance.now() - t0;
-  assert.ok(cost < 50, "索引构建 " + cost.toFixed(2) + "ms 超出预算");
 });
 
 test("面板打开（状态加载 + 首屏派生）< 100ms", () => {
   const state = { ...emptyState(), cards: synthCards(1000) };
   const t0 = performance.now();
   const store = new Store({ getItem: () => null, setItem: () => {}, removeItem: () => {} }, state);
-  buildTagIndex(store.state.cards);
-  searchCards(store.state.cards, "", "", store.tagIndex);
+  visibleCards(store.state as any, { categoryId: "cat_all", query: "", tag: "", badge: "" }, "usage");
   const cost = performance.now() - t0;
   assert.ok(cost < 100, "首屏耗时 " + cost.toFixed(2) + "ms 超出预算 100ms");
 });
@@ -109,4 +101,30 @@ test("v3.2：500 分类树摊平 < 20ms", () => {
   for (let i = 0; i < 10; i++) flattenCategoryTree(cats);
   const avg = (performance.now() - t0) / 10;
   assert.ok(avg < 20, "平均摊平耗时 " + avg.toFixed(2) + "ms 超出预算 20ms");
+});
+
+// ---------- 阶段2 A5：扩展列表窗口化渲染 ----------
+import { cardListHtml } from "../../browser-extension/src/panel-view.ts";
+
+test("A5：1000 卡单键渲染（visibleCards + 窗口 60 卡 HTML）< 16ms 级", () => {
+  const cards = synthCards(1000).map((c: any, i: number) => ({
+    ...c, categoryId: "cat_all", badges: ["徽标"], usageCount: i % 50,
+    prompt: "正文内容 summary analyze create 详细说明 ".repeat(4) + i,
+  }));
+  const state: any = { ...emptyState(), cards, links: [] };
+  let html = "";
+  // 预热 JIT 后取平均，口径与审计基线一致（全量拼串约 30ms/2.57MB）
+  for (let i = 0; i < 3; i++) {
+    html = cardListHtml(state, visibleCards(state, { categoryId: "cat_all", query: "summary", tag: "", badge: "" }, "usage"),
+      { insertLabel: "填入", favoriteIds: new Set(), limit: 60 });
+  }
+  const t0 = performance.now();
+  for (let i = 0; i < 20; i++) {
+    html = cardListHtml(state, visibleCards(state, { categoryId: "cat_all", query: "summary", tag: "", badge: "" }, "usage"),
+      { insertLabel: "填入", favoriteIds: new Set(), limit: 60 });
+  }
+  const avg = (performance.now() - t0) / 20;
+  assert.ok(avg < 16, "单键渲染 " + avg.toFixed(2) + "ms 超出 16ms 级预算");
+  assert.ok(html.length < 300 * 1024, "窗口 HTML 应远小于全量 2.57MB，实际 " + html.length);
+  assert.ok(html.includes("data-window-more"), "窗口外提示在场");
 });

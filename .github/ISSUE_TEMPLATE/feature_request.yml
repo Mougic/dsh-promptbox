@@ -1,0 +1,38 @@
+name: 功能建议
+description: 建议新功能或改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        定位提醒：本地优先、无自有服务器、无账号。提示词市场/社区、团队协作类不在路线内。
+        ⚠️ 不要粘贴 Token、配对码、邮箱授权码或个人卡片内容。
+  - type: dropdown
+    id: surface
+    attributes:
+      label: 希望加在哪一端
+      options:
+        - DSH 插件
+        - 浏览器扩展
+        - 双端都要
+        - promptbox-skill
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的具体问题 / 场景
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的做法
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 当前版本号
+      placeholder: "v3.6.0"

@@ -1,7 +1,8 @@
 // regressions.test.ts — 本轮修复的回归锚点（每条对应 CHANGELOG 的一个 Fixed）
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store, emptyState, searchCards, KEYS } from "../core/store.ts";
+import { Store, emptyState, KEYS } from "../core/store.ts";
+import { visibleCards } from "../client/logic.ts";
 import { exportMarkdown, parseMarkdown } from "../core/transfer.ts";
 import { seedPresets } from "../core/presets.ts";
 import { loadBackupRecord, markBackupReminded, needsBackupReminder, recordExport, BACKUP_KEY } from "../core/prefs.ts";
@@ -54,12 +55,21 @@ test("removeCategory 拒绝删除任何内置分类（预置分类必须走 remo
   assert.ok(store.state.dismissedPresetCats?.includes("cat_learn"));
 });
 
-test("searchCards 容忍缺失 tags 的旧数据", () => {
-  const cards = [
-    { id: "a", title: "标题", prompt: "正文", createdAt: 1, updatedAt: 1, order: 100, usageCount: 0, badges: [], categoryId: "cat_all" },
-  ] as any;
-  assert.deepEqual(searchCards(cards, "标题", "", undefined).map((c) => c.id), ["a"]);
-  assert.deepEqual(searchCards(cards, "", "标签", undefined), []);
+test("visibleCards 搜索容忍缺失 tags 的旧数据", () => {
+  const state: any = {
+    categories: [{ id: "cat_all", name: "全部", builtin: "all", order: 0 }],
+    cards: [
+      { id: "a", title: "标题", prompt: "正文", createdAt: 1, updatedAt: 1, order: 100, usageCount: 0, badges: [], categoryId: "cat_all" },
+    ],
+  };
+  assert.deepEqual(
+    visibleCards(state, { categoryId: "cat_all", query: "标题", tag: "", badge: "" }, "usage").map((c) => c.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    visibleCards(state, { categoryId: "cat_all", query: "", tag: "标签", badge: "" }, "usage"),
+    [],
+  );
 });
 
 test("写盘失败时 revision 不前进（多标签冲突基准不被污染）", () => {

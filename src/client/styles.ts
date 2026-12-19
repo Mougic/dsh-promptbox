@@ -325,6 +325,7 @@ a.pbx-link:hover { text-decoration: underline; }
   font-size: var(--pbx-fs); font-weight: 600; letter-spacing: -0.01em;
 }
 .pbx-card-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbx-conflict-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; margin-right: 6px; align-self: center; }
 .pbx-dot { width: 6px; height: 6px; border-radius: var(--pbx-r-pill); background: var(--pbx-accent); flex: 0 0 auto; }
 
 .pbx-badges { display: flex; flex-wrap: wrap; gap: 4px; }

@@ -146,6 +146,7 @@ async function buildTarget(browser, outName) {
       entryPoints: [path.join(root, "src", `${entry}.ts`)],
       outfile: path.join(outDir, `${entry}.js`),
       bundle: true,
+  minify: true, // C2 产物压缩（源码包/zip 体积，行为不变）
       format: "iife",
       platform: "browser",
       target: "es2022",

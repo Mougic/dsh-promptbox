@@ -21,7 +21,30 @@ export interface MailRouteInstallResult {
   dispose?: () => void;
 }
 
-export function installMailRoute(ctx: any): MailRouteInstallResult {
+/**
+ * 可注入依赖（B7 假 SMTP 补测）：生产默认走 nodemailer + ~/.dsh 配置文件；
+ * 测试注入假 transporter 工厂与内存配置存储，覆盖发送/验证/配置主路径，
+ * 不触真实 SMTP、不读用户配置。注入面只限本模块内部，不进 HTTP 协议。
+ */
+export interface MailRouteDeps {
+  /** 返回 nodemailer 兼容对象（createTransport）或 null 表示组件不可用 */
+  loadMailer?: () => any | null;
+  readConfig?: () => Promise<MailConfig | null>;
+  writeConfig?: (config: MailConfig) => Promise<boolean>;
+  /** verify/sendMail 总超时（测试可缩短） */
+  timeoutMs?: number;
+}
+
+function resolveDeps(deps: MailRouteDeps = {}): Required<MailRouteDeps> {
+  return {
+    loadMailer: deps.loadMailer || loadNodemailer,
+    readConfig: deps.readConfig || (() => readConfigFile()),
+    writeConfig: deps.writeConfig || ((config) => writeConfigFile(config)),
+    timeoutMs: deps.timeoutMs ?? MAIL_HOST_TIMEOUT_MS,
+  };
+}
+
+export function installMailRoute(ctx: any, deps: MailRouteDeps = {}): MailRouteInstallResult {
   const server = resolveService(ctx, "webServer");
   if (!server || typeof server.register !== "function") {
     return { registered: false, reason: "NO_WEB_SERVER" };
@@ -29,9 +52,9 @@ export function installMailRoute(ctx: any): MailRouteInstallResult {
   const disposers: (() => void)[] = [];
   try {
     for (const route of [
-      { path: MAIL_PATH, handler: createMailHandler() },
-      { path: MAIL_CONFIG_PATH, handler: createConfigHandler() },
-      { path: MAIL_HEALTH_PATH, handler: createHealthHandler() },
+      { path: MAIL_PATH, handler: createMailHandler(deps) },
+      { path: MAIL_CONFIG_PATH, handler: createConfigHandler(deps) },
+      { path: MAIL_HEALTH_PATH, handler: createHealthHandler(deps) },
     ]) {
       const dispose = server.register({ kind: "exact", path: route.path, handler: route.handler });
       if (typeof dispose === "function") disposers.push(dispose);
@@ -54,16 +77,17 @@ export function installMailRoute(ctx: any): MailRouteInstallResult {
 }
 
 /** 健康检查：路由通不通、邮件组件（nodemailer）能不能加载，guard 与其它路由同口径 */
-export function createHealthHandler() {
+export function createHealthHandler(deps: MailRouteDeps = {}) {
+  const resolved = resolveDeps(deps);
   return async (req: IncomingMessage, res: ServerResponse) => {
     const guard = guardRequest(req, "GET", MAIL_MAX_BODY);
     if (guard) return sendJson(res, guard.status, { code: guard.code });
-    return sendJson(res, 200, { ok: true, mailAvailable: mailAvailable() });
+    return sendJson(res, 200, { ok: true, mailAvailable: resolved.loadMailer() !== null });
   };
 }
 
-export function mailAvailable(): boolean {
-  return loadNodemailer() !== null;
+export function mailAvailable(deps: MailRouteDeps = {}): boolean {
+  return resolveDeps(deps).loadMailer() !== null;
 }
 
 // ---------- 发件 ----------
@@ -83,10 +107,11 @@ export function withMailTimeout<T>(work: Promise<T>, ms: number = MAIL_HOST_TIME
   });
 }
 
-export function createMailHandler() {
+export function createMailHandler(deps: MailRouteDeps = {}) {
+  const resolved = resolveDeps(deps);
   return async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      return await handleMail(req, res);
+      return await handleMail(req, res, resolved);
     } catch {
       // 任何未预期异常都回 JSON 分类，不让连接挂死或被宿主直接断开
       return sendJson(res, 500, { code: "SEND_FAILED" });
@@ -94,7 +119,7 @@ export function createMailHandler() {
   };
 }
 
-async function handleMail(req: IncomingMessage, res: ServerResponse) {
+async function handleMail(req: IncomingMessage, res: ServerResponse, deps: Required<MailRouteDeps>) {
   const guard = guardRequest(req, "POST", MAIL_MAX_BODY);
   if (guard) return sendJson(res, guard.status, { code: guard.code });
 
@@ -111,13 +136,13 @@ async function handleMail(req: IncomingMessage, res: ServerResponse) {
   const payload = checked.value;
   let smtp = payload.smtp;
   if (payload.useSaved) {
-    const saved = await readConfig();
+    const saved = await deps.readConfig();
     if (!saved) return sendJson(res, 409, { code: "NO_SAVED_CONFIG" });
     smtp = saved.smtp;
   }
   if (!smtp) return sendJson(res, 400, { code: "BAD_SMTP" });
 
-  const nodemailer = loadNodemailer();
+  const nodemailer = deps.loadMailer();
   if (!nodemailer) return sendJson(res, 501, { code: "MAIL_UNAVAILABLE" });
 
   let transport: any;
@@ -134,7 +159,7 @@ async function handleMail(req: IncomingMessage, res: ServerResponse) {
     // 发送测试先 verify：只验连接/登录，不发信。verify/sendMail 都套总超时：
     // SMTP 服务器不回话时也要在 MAIL_HOST_TIMEOUT_MS 内回 JSON 分类。
     if (payload.verifyOnly) {
-      await withMailTimeout(transport.verify());
+      await withMailTimeout(transport.verify(), deps.timeoutMs);
       return sendJson(res, 200, { ok: true, verified: true });
     }
     await withMailTimeout(transport.sendMail({
@@ -143,7 +168,7 @@ async function handleMail(req: IncomingMessage, res: ServerResponse) {
       subject: payload.subject,
       text: payload.text,
       attachments: payload.attachments.map((file) => ({ filename: file.filename, content: file.content, encoding: "base64" })),
-    }));
+    }), deps.timeoutMs);
     return sendJson(res, 200, { ok: true });
   } catch (error) {
     // 只回固定分类 code，绝不回传授权码或原始错误全文
@@ -155,14 +180,15 @@ async function handleMail(req: IncomingMessage, res: ServerResponse) {
 
 // ---------- 配置 ----------
 
-export function createConfigHandler() {
+export function createConfigHandler(deps: MailRouteDeps = {}) {
+  const resolved = resolveDeps(deps);
   return async (req: IncomingMessage, res: ServerResponse) => {
     const method = (req.method || "").toUpperCase();
     const guard = guardRequest(req, method === "GET" ? "GET" : "POST", MAIL_MAX_BODY);
     if (guard) return sendJson(res, guard.status, { code: guard.code });
 
     if (method === "GET") {
-      const saved = await readConfig();
+      const saved = await resolved.readConfig();
       if (!saved) return sendJson(res, 200, { configured: false });
       return sendJson(res, 200, {
         configured: true,
@@ -182,18 +208,18 @@ export function createConfigHandler() {
     }
     const checked = validateMailConfig(raw);
     if (!checked.ok) return sendJson(res, 400, { code: checked.code });
-    const ok = await writeConfig(checked.value);
+    const ok = await resolved.writeConfig(checked.value);
     return ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 500, { code: "CONFIG_WRITE_FAILED" });
   };
 }
 
-function configPath(): string {
+export function mailConfigPath(): string {
   return path.join(homedir(), ".dsh", "promptbox-mail.json");
 }
 
-async function readConfig(): Promise<MailConfig | null> {
+export async function readConfigFile(file: string = mailConfigPath()): Promise<MailConfig | null> {
   try {
-    const text = await readFile(configPath(), "utf8");
+    const text = await readFile(file, "utf8");
     const parsed = JSON.parse(text);
     const checked = validateMailConfig(parsed);
     return checked.ok ? checked.value : null;
@@ -202,9 +228,8 @@ async function readConfig(): Promise<MailConfig | null> {
   }
 }
 
-async function writeConfig(config: MailConfig): Promise<boolean> {
+export async function writeConfigFile(config: MailConfig, file: string = mailConfigPath()): Promise<boolean> {
   try {
-    const file = configPath();
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify(config, null, 2), { encoding: "utf8", mode: 0o600 });
     await chmod(file, 0o600).catch(() => undefined);

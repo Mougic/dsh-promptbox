@@ -15,6 +15,17 @@ export interface Category {
   url?: string;
   /** "bookmark-folder" = 浏览器收藏夹导入的文件夹节点（分类栏底部收藏夹区渲染，不进卡片分类选择） */
   kind?: "bookmark-folder";
+  /** 分类内容/顺序/置顶最近修改时间（同步 LWW）；旧数据缺省=0，靠快照 exportedAt 兜底裁决 */
+  updatedAt?: number;
+  /** 分类墓碑删除时间；墓碑存 State.deletedCategories，不进导航渲染 */
+  deletedAt?: number;
+}
+
+/** 已清理墓碑的紧凑账本条目：墓碑本体超期清理后仍防旧设备复活 */
+export interface TombstoneLedgerEntry {
+  id: string;
+  kind: "card" | "category";
+  deletedAt: number;
 }
 
 /** 链接项（v3.2 收藏夹书签）：独立存储，不占卡片；folderId 指向 kind=bookmark-folder 的分类，null = 收藏夹根层 */
@@ -61,6 +72,11 @@ export interface Card {
    * undefined=自动判定（正文含 {{变量}} 才弹窗）。旧数据无此字段即自动。
    */
   manualVars?: boolean;
+  /** 同步冲突另存版标记：指向原卡 id，UI 显示橙点（不弹窗） */
+  conflictOf?: string;
+  conflictAt?: number;
+  /** 上次同步达成一致时本卡内容哈希（共同祖先），双端同改检测用；不进导出 */
+  baseHash?: string;
 }
 
 export interface State {
@@ -74,6 +90,10 @@ export interface State {
   dismissedPresetIds?: string[];
   /** 用户删除过的预置分类 id，升级时分类与其下预置卡均不复活，上限 200 LRU */
   dismissedPresetCats?: string[];
+  /** 分类墓碑（同步防复活）；旧数据无此字段 = 空 */
+  deletedCategories?: Category[];
+  /** 超期墓碑清理后的紧凑账本（防旧设备复活）；旧数据无此字段 = 空 */
+  tombstoneLedger?: TombstoneLedgerEntry[];
 }
 
 /** 邮件自动备份频率：关闭 / 每天 / 每周 / 每月 */
@@ -125,4 +145,9 @@ export interface UIPrefs {
   bookmarksCollapsed?: boolean;
   /** 设置里隐藏收藏夹区（v3.2） */
   bookmarksHidden?: boolean;
+  /** 全局 Profile 前缀（C7）：开关开时每次填入自动带前缀，默认关不打扰 */
+  profileEnabled?: boolean;
+  profilePrefix?: string;
+  /** 重复卡检测（C7）：保存时提示疑似重复，默认关 */
+  duplicateCheck?: boolean;
 }

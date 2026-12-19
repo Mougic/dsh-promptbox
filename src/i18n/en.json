@@ -262,7 +262,7 @@
   "mail.errRejected": "Server rejected the message: check the recipient address",
   "mail.errTlsCombo": "Port and SSL mismatch: turn SSL/TLS on for 465, off for 587",
   "var.helpTitle": "About manual variables",
-  "var.helpBody": "Formats: {{variable}} asks each time; {{variable=default}} prefills a default; {{variable=[option 1|option 2]}} is a dropdown choice; {{$date}} and {{$time}} are system macros filled automatically with the current date/time, no dialog.",
+  "var.helpBody": "Syntax: {{var}} filled on insert (may stay empty); {{var!}} required, empty submit blocked; {{var=default}} prefilled; {{var=[a|b]}} dropdown; {{$date}} / {{$time}} / {{$selection}} macros auto-fill without a dialog; {cursor} sets the caret after insert; <!-- secret: … --> comments are stripped on insert.",
   "var.helpExample": "Example:\n**Input**: {{paste content}}\n**Tone**: {{tone=professional}}\n**Format**: {{format=[table|checklist|paragraph]}}\n**Date**: {{$date}}",
   "edit.manualVars": "Fill variables manually",
   "edit.manualVarsYes": "Yes",

@@ -1,7 +1,8 @@
 // store.test.ts — M1 单测：迁移、CRUD、搜索、order、使用频次
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store, migrate, searchCards, buildTagIndex, nextOrder, normalizeOrder, KEYS } from "../core/store.ts";
+import { Store, migrate, nextOrder, normalizeOrder, KEYS } from "../core/store.ts";
+import { visibleCards } from "../client/logic.ts";
 import type { StorageLike } from "../core/store.ts";
 
 function memStorage() {
@@ -104,17 +105,21 @@ test("duplicateCard：副本紧随原卡", () => {
   assert.equal(d.categoryId, c.categoryId);
 });
 
-test("searchCards：大小写不敏感、多关键词 AND、标签叠加", () => {
-  const cards = [
-    { id: "1", title: "Summary", prompt: "summarize text", tags: ["写作"] },
-    { id: "2", title: "翻译", prompt: "TRANSLATE", tags: ["英语"] },
-    { id: "3", title: "删除卡", prompt: "x", tags: [], deletedAt: 1 },
-  ];
-  assert.equal(searchCards(cards, "SUMMAR", "").length, 1);
-  assert.equal(searchCards(cards, "翻译 translate", "").length, 1);
-  const idx = buildTagIndex(cards);
-  assert.equal(searchCards(cards, "", "写作", idx).length, 1);
-  assert.equal(searchCards(cards, "", "不存在", idx).length, 0);
+test("visibleCards 搜索：大小写不敏感、多关键词 AND、标签叠加（真实面板路径）", () => {
+  const state: any = {
+    categories: [{ id: "cat_all", name: "全部", builtin: "all", order: 0 }],
+    cards: [
+      { id: "1", title: "Summary", prompt: "summarize text", tags: ["写作"], badges: [], categoryId: "cat_all", order: 100 },
+      { id: "2", title: "翻译", prompt: "TRANSLATE", tags: ["英语"], badges: [], categoryId: "cat_all", order: 200 },
+      { id: "3", title: "删除卡", prompt: "x", tags: [], badges: [], categoryId: "cat_all", order: 300, deletedAt: 1 },
+    ],
+  };
+  const search = (query: string, tag = "") =>
+    visibleCards(state, { categoryId: "cat_all", query, tag, badge: "" }, "usage");
+  assert.equal(search("SUMMAR").length, 1);
+  assert.equal(search("翻译 translate").length, 1);
+  assert.equal(search("", "写作").length, 1);
+  assert.equal(search("", "不存在").length, 0);
 });
 
 test("nextOrder/normalizeOrder", () => {

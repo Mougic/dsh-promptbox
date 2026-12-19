@@ -19,7 +19,7 @@ import {
   parseImportFile,
   safeCategoryUrl,
 } from "../src/transfer-ext.ts";
-import { attemptInsert, decideEntryMode, findSiteComposer, recheckInserted } from "../src/inject.ts";
+import { attemptInsert, findSiteComposer, recheckInserted } from "../src/inject.ts";
 import { cardListHtml, categoryRailHtml, variableFormHtml } from "../src/panel-view.ts";
 
 // ---------- 假扩展存储 ----------
@@ -339,9 +339,7 @@ test("输入框定位：适配器选择器优先，全部落空返回 null 走�
   const found = findSiteComposer(doc, adapter);
   assert.equal(found?.el, editable);
   assert.equal(found?.kind, "editable");
-  assert.equal(decideEntryMode(found, null), "anchored");
 
   const emptyDoc: any = { querySelectorAll: () => [] };
   assert.equal(findSiteComposer(emptyDoc, adapter), null);
-  assert.equal(decideEntryMode(null, null), "floating");
 });

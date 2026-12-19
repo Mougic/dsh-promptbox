@@ -45,10 +45,6 @@ export function categoryExtras(cat: any): CategoryExtras {
   return out;
 }
 
-export function hasExtras(cat: any): boolean {
-  return Object.keys(categoryExtras(cat)).length > 0;
-}
-
 /** Markdown 导出：core 格式 + 末尾分类元数据行（仅当存在扩展字段或无卡分类时才需要，统一写出保证回环稳定） */
 export function exportExtMarkdown(state: any, now = Date.now()): string {
   const md = exportMarkdown(state, now);

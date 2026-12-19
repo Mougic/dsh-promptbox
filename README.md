@@ -16,7 +16,7 @@ Open your prompt library right beside the composer: browse by category, search, 
 
 ```bash
 # From Git (prebuilt artifacts are committed; no build approval needed)
-dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.5.1
+dsh plugin --profile web add dsh-promptbox@github:Mougic/dsh-promptbox#v3.6.0
 
 # Local directory (development)
 dsh plugin --profile web add link:/absolute/path/to/dsh-promptbox
@@ -34,7 +34,7 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 ## Safe update
 
 1. Open PromptBox, go to **Settings → Data → Back up and update**.
-2. Enter the target version tag (for example `v3.5.1`) and choose **Back up and continue**.
+2. Enter the target version tag (for example `v3.6.0`) and choose **Back up and continue**.
 3. PromptBox first saves Markdown + JSON local snapshots and downloads both files; allow multiple downloads if the browser asks. If backup fails, the flow stops and no update command is shown.
 4. After confirming both files downloaded, copy the DSH command shown in the UI into a terminal, then fully restart DSH.
 
@@ -56,7 +56,8 @@ After restarting DSH, a “Prompts” entry appears next to the composer's AI co
 - **AI prompt formatting**: uses the host's configured model to structure content into the standard template (role / context / goal / input / constraints / output format / acceptance criteria); empty body inserts the template skeleton directly without AI; without a host model channel it applies the local template
 - **Monthly backup snapshots**: the first open each month saves Markdown + JSON snapshots locally; view and export them under Settings → Data → Backups
 - **Email backup**: send Markdown + JSON backups as attachments through your local SMTP server; QQ / 163 / 126 / Gmail / Outlook presets, connection verification, and optional daily / weekly / monthly automatic sending; a remembered authorization code is stored by the host in `~/.dsh/promptbox-mail.json` (0600), never in browser storage or export files; if sending fails, see the layered [mail troubleshooting guide](docs/mail-troubleshooting.md) before changing mailbox settings
-- **Settings**: language (中文 / English), data (import / export / backups / back up and update / email backup), and about (version / update notice) in one place
+- **Settings**: sync card pinned on top, then General / Data / About (sites, snapshots and advanced options folded; search expands matches). Only language and category order sync — see Card sync below
+- **Inline invoke & variables**: type `//` (configurable, can be disabled) at line start or after whitespace to pick a card without leaving the composer; `{cursor}` sets the caret after insert, `{{name!}}` marks a required variable, `{{$selection}}` carries the current selection on both DSH and the extension
 - **Keyboard help**: the help button in settings, or press `?`
 - **Update notice**: the panel header flags a newer GitHub release (checked at most every 6 hours, silent offline)
 - **Portable badge colors**: Markdown / JSON backups carry badge colors and restore them on import
@@ -121,12 +122,15 @@ It is also published standalone at
 kept at the same version as this repo: `browser-extension/` here is the development
 source, mirrored to the standalone repo by the sync script on each release.
 
-## Card sync (v3.4)
+## Card sync
 
-The DSH plugin and the browser extension can automatically sync **card content**
-(prompt text, titles, categories/tags, favorites, variable definitions).
-**No settings are synced** (UI, language, mail config, site toggles, entry position,
-shortcuts, sort preferences, and recent usage stay per-device).
+The DSH plugin and the browser extension automatically sync **card content**
+(prompt text, titles, categories/tags, favorites, pin/order, variable definitions)
+plus **only two shared settings: language and category order**. Everything else
+stays per-device: site toggles, entry position, mail config, shortcuts, sort
+preferences and recent usage are never synced. Deleted cards and categories
+leave tombstones; concurrent edits of the same card keep the losing version as
+a conflict copy (orange dot, no popup).
 **Your data stays yours — sync needs no server of ours.**
 
 - **Local direct connection (primary)**: the DSH plugin serves a sync endpoint on
@@ -140,7 +144,23 @@ shortcuts, sort preferences, and recent usage stay per-device).
   provide your private repo and token; cards sync to `cards.json` in that repo, one
   commit per sync, fully revertible. The token stays on your device and never enters
   the synced data; scope it to that one repo. Use it to restore on another machine.
-- Sync status is visible in Settings: 🟢 synced / 🟡 pending / 🔴 failed (with staged reason).
+- Sync status is visible in Settings: 🟢 synced / 🟡 pending / 🔴 failed (with staged reason). Pairing codes lock after repeated wrong attempts; you can unpair to revoke a token immediately.
+
+## Privacy
+
+Local-first: cards live in your browser/extension storage. Network traffic only
+happens for features you turn on — local sync to your own DSH on loopback,
+GitHub private backup to your own repo (off by default), SMTP mail backup to
+your own mailbox, and an update check against GitHub Releases. No telemetry,
+no remote code, no account. Tokens and mail authorization codes stay on your
+device and never enter synced data, exports or diagnostics. See
+[SECURITY.md](SECURITY.md) for reporting and what never to paste into an issue.
+
+## Changelog & contributing
+
+- [CHANGELOG.md](CHANGELOG.md) — release notes (also pasted into each GitHub Release)
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) · [SECURITY.md](SECURITY.md)
+- Maintainers: [docs/release-process.md](docs/release-process.md) (tag + Release + extension zips)
 
 ## Known limitations
 

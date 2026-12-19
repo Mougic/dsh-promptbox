@@ -19,12 +19,6 @@ async function callApi(fn: ((...args: any[]) => any) | undefined, thisArg: any, 
   return result;
 }
 
-/** 是否具备动态注册能力（scripting + permissions） */
-export function dynamicSiteSupported(): boolean {
-  const ns = extNamespace();
-  return Boolean(ns?.scripting?.registerContentScripts && ns?.permissions?.request);
-}
-
 /**
  * 申请自定义站点授权并动态注册。必须在扩展页用户手势中调用
  * （popup/授权页按钮点击），content script 里调用会被浏览器拒绝。

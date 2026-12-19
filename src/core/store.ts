@@ -35,6 +35,35 @@ export function genId(prefix: string): string {
   return prefix + "_" + Date.now().toString(36) + (++uid).toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
+/** 分类修改时间戳：改名/排序/置顶/移动/删除统一 bump，同步 LWW 才裁决得对 */
+export function touchCategory(cat: any, now = Date.now()): void {
+  if (cat) cat.updatedAt = Math.max(now, (cat.updatedAt || 0) + 1);
+}
+
+/** 记录分类墓碑到 state.deletedCategories（同 id 取新者）；内置三 Tab 永不墓碑化 */
+export function recordCategoryTombstone(state: any, cat: any, now = Date.now()): void {
+  if (!cat || ["cat_quick", "cat_all", "cat_import"].includes(cat.id)) return;
+  const list = Array.isArray(state.deletedCategories) ? state.deletedCategories : (state.deletedCategories = []);
+  const tombstone = { ...cat, deletedAt: now, updatedAt: Math.max(now, cat.updatedAt || 0) };
+  delete tombstone.parentId;
+  const at = list.findIndex((c: any) => c.id === cat.id);
+  if (at >= 0) list[at] = tombstone;
+  else list.push(tombstone);
+}
+
+/** 墓碑本体清理后记紧凑账本，旧设备回来仍不复活；上限 5000 条取新者 */
+export function recordTombstoneLedger(state: any, id: string, kind: "card" | "category", deletedAt: number): void {
+  if (!id || !Number.isFinite(deletedAt)) return;
+  const list = Array.isArray(state.tombstoneLedger) ? state.tombstoneLedger : (state.tombstoneLedger = []);
+  const prev = list.find((e: any) => e.id === id && e.kind === kind);
+  if (prev) prev.deletedAt = Math.max(prev.deletedAt, deletedAt);
+  else list.push({ id, kind, deletedAt });
+  if (list.length > 5000) {
+    list.sort((a: any, b: any) => b.deletedAt - a.deletedAt);
+    state.tombstoneLedger = list.slice(0, 5000);
+  }
+}
+
 // 内置分类 id（规格 3.2③）：集中定义，避免各处硬编码字符串
 export const BUILTIN_IDS = {
   quick: "cat_quick",
@@ -147,6 +176,48 @@ export function normalizeCategories(state: any): boolean {
     if (JSON.stringify(cleanLinks) !== JSON.stringify(state.links)) changed = true;
     state.links = cleanLinks;
   }
+  // 分类墓碑/账本归一化（旧数据无此字段零变化）：墓碑比存活新则存活移除，
+  // 存活比墓碑新则墓碑丢弃；内置三 Tab 墓碑一律丢弃。
+  if (Array.isArray(state.deletedCategories)) {
+    const byId = new Map<string, any>();
+    for (const raw of state.deletedCategories) {
+      if (!raw || typeof raw !== "object" || !raw.id || !Number.isFinite(raw.deletedAt)) continue;
+      if (([BUILTIN_IDS.quick, BUILTIN_IDS.all, BUILTIN_IDS.import] as string[]).includes(String(raw.id))) continue;
+      const prev = byId.get(String(raw.id));
+      if (!prev || raw.deletedAt > prev.deletedAt) byId.set(String(raw.id), { ...raw, id: String(raw.id) });
+    }
+    const aliveById = new Map<string, any>(state.categories.map((c: any) => [c.id, c]));
+    for (const [id, tombstone] of [...byId]) {
+      const alive = aliveById.get(id);
+      if (!alive) continue;
+      if (tombstone.deletedAt > (alive.updatedAt || 0)) {
+        state.categories = state.categories.filter((c: any) => c.id !== id);
+        changed = true;
+      } else {
+        byId.delete(id);
+      }
+    }
+    const nextTombstones = [...byId.values()];
+    if (JSON.stringify(nextTombstones) !== JSON.stringify(state.deletedCategories)) changed = true;
+    state.deletedCategories = nextTombstones;
+  }
+  if (Array.isArray(state.tombstoneLedger)) {
+    const seen = new Map<string, any>();
+    for (const raw of state.tombstoneLedger) {
+      if (!raw || typeof raw.id !== "string" || !raw.id) continue;
+      if (raw.kind !== "card" && raw.kind !== "category") continue;
+      if (!Number.isFinite(raw.deletedAt)) continue;
+      const key = raw.kind + ":" + raw.id;
+      const prev = seen.get(key);
+      if (!prev || raw.deletedAt > prev.deletedAt) {
+        seen.set(key, { id: raw.id, kind: raw.kind, deletedAt: raw.deletedAt });
+      }
+    }
+    const nextLedger = [...seen.values()]
+      .sort((a, b) => b.deletedAt - a.deletedAt).slice(0, 5000);
+    if (JSON.stringify(nextLedger) !== JSON.stringify(state.tombstoneLedger)) changed = true;
+    state.tombstoneLedger = nextLedger;
+  }
   return changed;
 }
 
@@ -196,40 +267,6 @@ function importTab() {
   return { id: BUILTIN_IDS.import, name: "新导入", nameEn: "New Imports", builtin: "import", order: 999900 };
 }
 
-// ---------- 标签索引（规格 3.2②） ----------
-export function buildTagIndex(cards) {
-  const idx = new Map();
-  for (const c of cards) {
-    if (c.deletedAt) continue;
-    for (const t of c.tags || []) {
-      let s = idx.get(t);
-      if (!s) { s = new Set(); idx.set(t, s); }
-      s.add(c.id);
-    }
-  }
-  return idx;
-}
-
-// ---------- 搜索（3.2②） ----------
-export function searchCards(cards, query, tag, tagIndex) {
-  const kw = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  let pool = cards.filter((c) => !c.deletedAt);
-  if (tag) {
-    const ids = tagIndex && tagIndex.get(tag);
-    // tags 可能缺失（旧数据/外部导入），与 buildTagIndex 的容错口径保持一致
-    pool = pool.filter((c) => (ids ? ids.has(c.id) : (c.tags || []).includes(tag)));
-  }
-  if (!kw.length) { return pool; }
-  return pool.filter((c) => {
-    // 双语搜索与面板 visibleCards 同口径：中英标题/正文/标签/徽标都可命中
-    const haystack = [
-      c.title, c.titleEn || "", c.prompt, c.promptEn || "",
-      ...(c.tags || []), ...(c.tagsEn || []), ...(c.badges || []), ...(c.badgesEn || []),
-    ].join("\n").toLowerCase();
-    return kw.every((k) => haystack.includes(k));
-  });
-}
-
 // ---------- order 规则（2.6） ----------
 export function nextOrder(cards, categoryId) {
   const max = Math.max(0, ...cards.filter((c) => c.categoryId === categoryId && !c.deletedAt).map((c) => c.order));
@@ -259,7 +296,6 @@ export class Store {
   storage;
   state;
   listeners;
-  tagIndex;
   readOnly = false; // 多标签冲突未确认前为 true，拦截一切写（规格 2.4）
   migrated = false; // 本次启动是否执行了旧数据迁移（bootstrapState 标记，UI 据此 Toast）
   migrateFailed = false; // 迁移失败标记：UI 提示「数据迁移失败，已保留原始数据」
@@ -272,8 +308,6 @@ export class Store {
     this.storage = storage;
     this.state = state || Store.load(storage) || emptyState();
     this.listeners = new Set();
-    // 标签索引：随写操作增量维护（规格 3.2②，避免每次全量扫 cards）
-    this.tagIndex = buildTagIndex(this.state.cards);
   }
 
   // 从 localStorage 读取已迁移的新结构；无数据或结构非法返回 null
@@ -327,7 +361,6 @@ export class Store {
     const fresh = Store.load(this.storage);
     if (fresh) {
       this.state = fresh;
-      this.tagIndex = buildTagIndex(this.state.cards);
       this.readOnly = false;
       for (const fn of this.listeners) fn(this.state);
     }
@@ -414,10 +447,11 @@ export class Store {
     return c;
   }
 
-  removeCard(id) { // 软删
+  removeCard(id) { // 软删；updatedAt 同步 bump，否则删除前对方的编辑会赢过墓碑复活
     const c = this.state.cards.find((x) => x.id === id);
     if (!c || c.deletedAt) return null;
     c.deletedAt = Date.now();
+    c.updatedAt = Math.max(c.deletedAt, (c.updatedAt || 0) + 1);
     // 删除预置卡：记入 dismissedPresetIds，升级时不复活（规格 3.8）
     if (c.presetId) this.dismissPreset(c.presetId);
     this.save();
@@ -437,6 +471,7 @@ export class Store {
       .sort((a, b) => a.deletedAt - b.deletedAt);
     while (del.length > LIMITS.recentDeleted) {
       const old = del.shift();
+      recordTombstoneLedger(this.state, old.id, "card", old.deletedAt);
       this.state.cards = this.state.cards.filter((c) => c.id !== old.id);
     }
   }
@@ -445,21 +480,45 @@ export class Store {
   purgeExpiredDeleted(now = Date.now()) {
     const deadline = now - LIMITS.retentionDays * 24 * 3600 * 1000;
     const expired = this.state.cards.filter((c) => c.deletedAt && c.deletedAt < deadline);
-    if (!expired.length) return 0;
+    if (!expired.length) {
+      const catsPurged = this.purgeExpiredCategoryTombstones(now, false);
+      if (catsPurged) this.save();
+      return catsPurged;
+    }
     const ids = new Set(expired.map((c) => c.id));
+    for (const c of expired) recordTombstoneLedger(this.state, c.id, "card", c.deletedAt);
     this.state.cards = this.state.cards.filter((c) => !ids.has(c.id));
+    const catsPurged = this.purgeExpiredCategoryTombstones(now, false);
     this.save();
-    return expired.length;
+    return expired.length + catsPurged;
   }
 
   purgeCard(id) {
+    const card = this.state.cards.find((c) => c.id === id);
+    if (card?.deletedAt) recordTombstoneLedger(this.state, id, "card", card.deletedAt);
     this.state.cards = this.state.cards.filter((c) => c.id !== id);
     this.save();
   }
 
   clearRecentDeleted() {
+    for (const c of this.state.cards) {
+      if (c.deletedAt) recordTombstoneLedger(this.state, c.id, "card", c.deletedAt);
+    }
     this.state.cards = this.state.cards.filter((c) => !c.deletedAt);
     this.save();
+  }
+
+  /** 分类墓碑超保留期清理进账本（返回清理数）；save=false 时由调用方统一落盘 */
+  purgeExpiredCategoryTombstones(now = Date.now(), save = true) {
+    const deadline = now - LIMITS.retentionDays * 24 * 3600 * 1000;
+    const list = Array.isArray(this.state.deletedCategories) ? this.state.deletedCategories : [];
+    const expired = list.filter((c: any) => c.deletedAt && c.deletedAt < deadline);
+    if (!expired.length) return 0;
+    for (const c of expired) recordTombstoneLedger(this.state, c.id, "category", c.deletedAt);
+    const ids = new Set(expired.map((c: any) => c.id));
+    this.state.deletedCategories = list.filter((c: any) => !ids.has(c.id));
+    if (save) this.save();
+    return expired.length;
   }
 
   restoreCard(id) { // 3.6：恢复，原分类不存在则归新导入
@@ -486,7 +545,13 @@ export class Store {
     const copy = { ...src, id: genId("pp"), title, titleEn: undefined, promptEn: undefined, badgesEn: undefined, tagsEn: undefined, order: src.order + 1, createdAt: Date.now(), updatedAt: Date.now(), usageCount: 0, lastUsedAt: undefined, sourceCardId: undefined, presetId: undefined, presetVersion: undefined, userModified: undefined };
     this.state.cards.push(copy);
     // 仅当相邻 order 差 < 1 时才全量重排（规格 2.6），避免打乱用户拖拽后的顺序
-    if (needsReorder(this.state.cards, src.categoryId)) normalizeOrder(this.state.cards, src.categoryId);
+    if (needsReorder(this.state.cards, src.categoryId)) {
+      const before = new Map(this.state.cards.map((c: any) => [c.id, c.order]));
+      normalizeOrder(this.state.cards, src.categoryId);
+      for (const c of this.state.cards) {
+        if (before.get(c.id) !== c.order) c.updatedAt = Date.now();
+      }
+    }
     this.save();
     return copy;
   }
@@ -511,6 +576,7 @@ export class Store {
     const copy = this.state.cards.find((c) => !c.deletedAt && c.sourceCardId === id && c.categoryId === BUILTIN_IDS.quick);
     if (!copy) return null;
     copy.deletedAt = Date.now();
+    copy.updatedAt = Math.max(copy.deletedAt, (copy.updatedAt || 0) + 1);
     this.save();
     return copy;
   }
@@ -528,9 +594,47 @@ export class Store {
 
   reorderCards(orderedIds) {
     const step = 100;
+    const now = Date.now();
     orderedIds.forEach((id, i) => {
       const c = this.state.cards.find((x) => x.id === id);
-      if (c) c.order = (i + 1) * step;
+      // order 真变了才 bump updatedAt，取消/改序才能同步过去（同戳字典序 pinned 恒胜的反例）
+      if (c && c.order !== (i + 1) * step) {
+        c.order = (i + 1) * step;
+        c.updatedAt = Math.max(now, (c.updatedAt || 0) + 1);
+      }
+    });
+    this.save();
+  }
+
+  /** 置顶/取消置顶卡片：bump updatedAt 保证双向同步（不标 userModified） */
+  togglePinCard(id) {
+    const c = this.state.cards.find((x) => x.id === id && !x.deletedAt);
+    if (!c) return null;
+    c.pinned = !c.pinned;
+    c.updatedAt = Math.max(Date.now(), (c.updatedAt || 0) + 1);
+    this.save();
+    return c;
+  }
+
+  /** 置顶/取消置顶分类：bump 分类 updatedAt */
+  togglePinCategory(id) {
+    const cat = this.state.categories.find((c) => c.id === id);
+    if (!cat) return null;
+    cat.pinned = !cat.pinned;
+    touchCategory(cat);
+    this.save();
+    return cat;
+  }
+
+  /** 分类同级排序落盘：order 真变了才 bump 该分类 updatedAt */
+  reorderCategories(orderedIds) {
+    const now = Date.now();
+    orderedIds.forEach((id, i) => {
+      const cat = this.state.categories.find((c) => c.id === id);
+      if (cat && cat.order !== (i + 1) * 100) {
+        cat.order = (i + 1) * 100;
+        touchCategory(cat, now);
+      }
     });
     this.save();
   }
@@ -579,7 +683,7 @@ export class Store {
     const siblings = this.state.categories.filter((c) =>
       (c.parentId || undefined) === parentId && c.builtin !== "import" && c.builtin !== "all");
     const order = Math.max(0, ...siblings.map((c) => c.order ?? 0)) + 100;
-    const cat: Category = { id: genId("cat"), name: trimmed, nameEn, order };
+    const cat: Category = { id: genId("cat"), name: trimmed, nameEn, order, updatedAt: Date.now() };
     if (parentId) cat.parentId = parentId;
     if (url) cat.url = url;
     this.state.categories.push(cat);
@@ -595,6 +699,7 @@ export class Store {
     // 英文界面重命名预置分类只改英文名；中文界面改名后清英文名（变为自定义名）
     if (field === "nameEn" && cat.nameEn) cat.nameEn = name;
     else { cat.name = name; delete cat.nameEn; }
+    touchCategory(cat);
     this.save();
     return cat;
   }
@@ -640,6 +745,7 @@ export class Store {
       if (parentId) cat.parentId = parentId;
       else delete cat.parentId;
     }
+    touchCategory(cat);
     this.save();
     return cat;
   }
@@ -659,15 +765,20 @@ export class Store {
       for (const child of children) {
         if (cat.parentId) child.parentId = cat.parentId;
         else delete child.parentId;
+        touchCategory(child);
       }
       const home = cat.parentId || BUILTIN_IDS.import;
       for (const card of this.state.cards) {
-        if (card.categoryId === id && !card.deletedAt) card.categoryId = home;
+        if (card.categoryId === id && !card.deletedAt) {
+          card.categoryId = home;
+          card.updatedAt = Math.max(Date.now(), (card.updatedAt || 0) + 1);
+        }
       }
     } else {
       // 叶子分类保持旧口径：卡片软删进最近删除（可恢复）
       for (const cid of ids) this.removeCard(cid);
     }
+    recordCategoryTombstone(this.state, cat);
     this.state.categories = this.state.categories.filter((c) => c.id !== id);
     this.save();
     return ids.length;
@@ -681,18 +792,21 @@ export class Store {
     const cards = this.state.cards.filter((c) => c.categoryId === id && !c.deletedAt);
     for (const c of cards) {
       c.deletedAt = Date.now();
+      c.updatedAt = Math.max(c.deletedAt, (c.updatedAt || 0) + 1);
       if (c.presetId) this.dismissPreset(c.presetId);
     }
     for (const child of this.state.categories) {
       if (child.parentId === id) {
         if (cat.parentId) child.parentId = cat.parentId;
         else delete child.parentId;
+        touchCategory(child);
       }
     }
     // 分类级 dismiss 记录
     if (!this.state.dismissedPresetCats) this.state.dismissedPresetCats = [];
     if (!this.state.dismissedPresetCats.includes(id)) this.state.dismissedPresetCats.push(id);
     while (this.state.dismissedPresetCats.length > LIMITS.dismissedPresets) this.state.dismissedPresetCats.shift();
+    recordCategoryTombstone(this.state, cat);
     this.state.categories = this.state.categories.filter((c) => c.id !== id);
     this.save();
     return cards.length;
@@ -875,6 +989,17 @@ export class Store {
     if (mode === "replace") {
       // 覆盖导入：清空用户卡片与链接，保留内置 Tab 与预置卡。
       // 预置卡是插件的基线数据，清掉它们会让库在下次重启前变成空壳。
+      // 覆盖导入的删除也要同步得出去：用户卡进账本、用户分类留墓碑，防远端复活
+      for (const c of this.state.cards) {
+        if (!(c.presetId && !c.deletedAt)) {
+          recordTombstoneLedger(this.state, c.id, "card", Date.now());
+        }
+      }
+      for (const cat of this.state.categories) {
+        if (!cat.builtin && cat.kind !== "bookmark-folder") {
+          recordCategoryTombstone(this.state, cat);
+        }
+      }
       this.state.cards = this.state.cards.filter((c) => c.presetId && !c.deletedAt);
       this.state.categories = this.state.categories.filter((c) => c.builtin);
       for (const cat of this.state.categories) delete cat.parentId;
@@ -907,7 +1032,7 @@ export class Store {
         const existing = this.state.categories.find((c) => c.id === idMap.get(String(cat.id)));
         if (existing && !existing.url && cat.url) {
           const url = normalizeCategoryUrl(cat.url);
-          if (url) existing.url = url;
+          if (url) { existing.url = url; touchCategory(existing); }
         }
         continue;
       }
@@ -921,7 +1046,7 @@ export class Store {
         if (cat.id) idMap.set(String(cat.id), same.id);
         if (!same.url && cat.url) {
           const url = normalizeCategoryUrl(cat.url);
-          if (url) same.url = url;
+          if (url) { same.url = url; touchCategory(same); }
         }
         continue;
       }
@@ -934,12 +1059,17 @@ export class Store {
         name: String(cat.name).trim(),
         nameEn: cat.nameEn ? String(cat.nameEn) : undefined,
         order: Number.isFinite(cat.order) ? cat.order : Math.max(0, ...siblings.map((c) => c.order ?? 0)) + 100,
+        updatedAt: Number.isFinite(cat.updatedAt) ? cat.updatedAt : Date.now(),
       };
       if (parentId) created.parentId = parentId;
       if (kind) created.kind = kind;
       const url = cat.url ? normalizeCategoryUrl(cat.url) : null;
       if (url) created.url = url;
       this.state.categories.push(created);
+      if (Array.isArray(this.state.deletedCategories)) {
+        this.state.deletedCategories = this.state.deletedCategories
+          .filter((c: any) => c.id !== keepId || c.deletedAt > (created.updatedAt || 0));
+      }
       if (cat.id) idMap.set(String(cat.id), keepId);
     }
     repairCategoryTree(this.state.categories);
@@ -983,6 +1113,9 @@ export class Store {
         createdAt: inc.createdAt || Date.now(), updatedAt: Date.now(), usageCount: 0,
         presetId: inc.presetId, sourceCardId: inc.sourceCardId,
         manualVars: typeof inc.manualVars === "boolean" ? inc.manualVars : undefined,
+        pinned: typeof inc.pinned === "boolean" ? inc.pinned : undefined,
+        conflictOf: typeof inc.conflictOf === "string" ? inc.conflictOf : undefined,
+        conflictAt: Number.isFinite(inc.conflictAt) ? inc.conflictAt : undefined,
       };
       this.state.cards.push(card);
       added.push(card);

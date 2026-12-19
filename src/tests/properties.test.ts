@@ -3,7 +3,7 @@
 // 说明：这是「反例搜索」，不是形式化证明；不变量清单见 docs/invariants.md。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store, emptyState, KEYS, BUILTIN_IDS, normalizeCategories, searchCards, buildTagIndex, migrate } from "../core/store.ts";
+import { Store, emptyState, KEYS, BUILTIN_IDS, normalizeCategories, migrate } from "../core/store.ts";
 import { exportMarkdown, parseMarkdown, exportJson, parseJson, escapeHtml, sanitizeJson, sanitizeTagColors } from "../core/transfer.ts";
 import { seedPresets } from "../core/presets.ts";
 import { visibleCards, sortCards, categoryCards, stepIndex, windowLimit, clampPopover, markdownBlocks, matchRanges } from "../client/logic.ts";
@@ -144,15 +144,24 @@ test("属性：visibleCards 不含已删卡、满足分类/关键词/标签/徽�
   }
 });
 
-// ---------- INV-03 搜索口径一致：searchCards 与 visibleCards 在「全部」下等价 ----------
-test("属性：searchCards 与 visibleCards（全部）关键词结果一致", () => {
+// ---------- INV-03 搜索口径：visibleCards（全部）与独立 oracle 一致 ----------
+test("属性：visibleCards（全部）关键词结果与独立判定一致", () => {
   for (let k = 0; k < 200; k++) {
     const state = randomState();
     const query = pick(["", "alpha", "总结 x", "ANALYZE", "通用"]);
-    const idx = buildTagIndex(state.cards);
-    const a = searchCards(state.cards, query, "", idx).map((c: any) => c.id).sort();
-    const b = visibleCards(state as any, { categoryId: "cat_all", query, tag: "", badge: "" }, "usage").map((c) => c.id).sort();
-    assert.deepEqual(a, b, `#${k} query=${query}`);
+    const kw = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const expected = state.cards
+      .filter((c: any) => !c.deletedAt)
+      .filter((c: any) => {
+        const hay = [c.title, c.titleEn || "", c.prompt, c.promptEn || "",
+          ...(c.tags || []), ...(c.tagsEn || []), ...(c.badges || []), ...(c.badgesEn || [])]
+          .join("\n").toLowerCase();
+        return kw.every((w: string) => hay.includes(w));
+      })
+      .map((c: any) => c.id).sort();
+    const actual = visibleCards(state as any, { categoryId: "cat_all", query, tag: "", badge: "" }, "usage")
+      .map((c) => c.id).sort();
+    assert.deepEqual(actual, expected, `#${k} query=${query}`);
   }
 });
 

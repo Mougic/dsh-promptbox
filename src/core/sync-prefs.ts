@@ -33,6 +33,8 @@ export interface SyncPrefs {
   lastErrorStage: string;
   /** 最近一次失败的 HTTP 状态（无则 0） */
   lastHttpStatus: number;
+  /** 上次本地直连达成一致的快照内容哈希（无变更探活短路用） */
+  lastLocalSyncHash: string;
 }
 
 export function defaultSyncPrefs(): SyncPrefs {
@@ -52,6 +54,7 @@ export function defaultSyncPrefs(): SyncPrefs {
     lastErrorCode: "",
     lastErrorStage: "",
     lastHttpStatus: 0,
+    lastLocalSyncHash: "",
   };
 }
 
@@ -90,6 +93,7 @@ export function migrateSyncPrefs(raw: unknown): SyncPrefs {
     lastErrorCode: str(data.lastErrorCode),
     lastErrorStage: str(data.lastErrorStage),
     lastHttpStatus: Number.isFinite(data.lastHttpStatus) ? data.lastHttpStatus : 0,
+    lastLocalSyncHash: str(data.lastLocalSyncHash),
   };
 }
 

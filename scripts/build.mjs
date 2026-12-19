@@ -21,6 +21,7 @@ await build({
   entryPoints: [path.join(root, "src/host/index.ts")],
   outfile: path.join(outDir, "index.js"),
   bundle: true,
+  minify: true, // C2 产物压缩（源码包/zip 体积，行为不变）
   format: "esm",
   platform: "node",
   target: "node22",
@@ -37,6 +38,7 @@ await build({
   entryPoints: [path.join(root, "src/client/index.ts")],
   outfile: clientOut,
   bundle: true,
+  minify: true, // C2 产物压缩（源码包/zip 体积，行为不变）
   format: "iife",
   globalName: "PromptBoxModule",
   platform: "browser",

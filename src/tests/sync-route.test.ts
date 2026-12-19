@@ -8,6 +8,7 @@ import {
   SYNC_EXT_PATH,
   SYNC_LOCAL_PATH,
   SYNC_PAIR_PATH,
+  SYNC_UNPAIR_PATH,
   createSyncHandlers,
   installSyncRoute,
 } from "../host/sync-route.ts";
@@ -338,9 +339,9 @@ test("快照含 token 字段被清洗，不落盘、不回显", async (t) => {
   assert.ok(!stored.includes("usageCount"));
 });
 
-test("body 超过 4MB 回 413", async (t) => {
+test("body 超过 16MB 回 413", async (t) => {
   const { handlers } = await setup(t);
-  const tooLarge = String(4 * 1024 * 1024 + 1);
+  const tooLarge = String(16 * 1024 * 1024 + 1);
   const local = await call(handlers.local, {
     method: "POST", origin: LOCAL_ORIGIN,
     body: { snapshot: snapshot() }, headers: { "content-length": tooLarge },
@@ -357,7 +358,7 @@ test("body 超过 4MB 回 413", async (t) => {
   assert.equal(ext.headers["access-control-allow-origin"], EXT_ORIGIN);
 });
 
-test("installSyncRoute：无 webServer 跳过；注册三条路由；部分失败回滚", () => {
+test("installSyncRoute：无 webServer 跳过；注册四条路由；部分失败回滚", () => {
   assert.deepEqual(installSyncRoute(null), { registered: false, reason: "NO_WEB_SERVER" });
   assert.deepEqual(installSyncRoute({}), { registered: false, reason: "NO_WEB_SERVER" });
 
@@ -373,9 +374,9 @@ test("installSyncRoute：无 webServer 跳过；注册三条路由；部分失�
   };
   const ok = installSyncRoute({ webServer: server });
   assert.equal(ok.registered, true);
-  assert.deepEqual(registered, [SYNC_LOCAL_PATH, SYNC_PAIR_PATH, SYNC_EXT_PATH]);
+  assert.deepEqual(registered, [SYNC_LOCAL_PATH, SYNC_PAIR_PATH, SYNC_UNPAIR_PATH, SYNC_EXT_PATH]);
   ok.dispose?.();
-  assert.equal(disposed, 3);
+  assert.equal(disposed, 4);
 
   // 第二条注册抛错：第一条的 disposer 被回滚调用
   let calls = 0;

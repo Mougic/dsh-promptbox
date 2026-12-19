@@ -443,6 +443,7 @@ export function insertIntoComposer(
   text: string,
   mode: "replace" | "append",
   snapshot?: ComposerSelection | null,
+  cursorOffset?: number | null,
 ): InsertResult {
   const el = composer.el as any;
   try {
@@ -451,6 +452,17 @@ export function insertIntoComposer(
     const expected = mode === "append"
       ? composeInsertText(existing, text, "append")
       : computeReplaceResult(existing, text, sel ? sel.start : -1, sel ? sel.end : -1);
+    // {cursor} 落点：插入文本内偏移 → 全文偏移（append 含分隔符、选区替换含选区起点）
+    const insertStart = mode === "append"
+      ? expected.length - text.length
+      : sel ? sel.start : 0;
+    const finalCursor = cursorOffset == null
+      ? null
+      : Math.max(0, Math.min(expected.length, insertStart + cursorOffset));
+    const placeTextareaCursor = () => {
+      if (finalCursor === null) return;
+      try { el.setSelectionRange?.(finalCursor, finalCursor); } catch { /* 忽略 */ }
+    };
     el.focus?.();
 
     if (composer.kind === "textarea") {
@@ -466,12 +478,13 @@ export function insertIntoComposer(
         dispatchInsertEvents(el, mode === "append" ? expected.slice(existing.length) : text);
         if (sameComposerText(el.value || "", expected) ||
           insertedTextPresent(el.value || "", text, expected, existing)) {
+          placeTextareaCursor();
           return { via: "setRangeText", ok: true, degraded: false };
         }
         // setRangeText 未生效（受控组件拦截等）：降级赋值
       }
       assignTextareaValue(el, expected);
-      try { el.setSelectionRange?.(expected.length, expected.length); } catch { /* 忽略 */ }
+      try { el.setSelectionRange?.(finalCursor ?? expected.length, finalCursor ?? expected.length); } catch { /* 忽略 */ }
       dispatchInsertEvents(el, expected);
       return {
         via: "assign",
@@ -487,6 +500,7 @@ export function insertIntoComposer(
       const positioned = mode === "append" ? moveSelectionToEnd(el) : restoreSelection(el, sel);
       if (positioned && doc.execCommand("insertText", false, chunk)) {
         if (editableMatches(composer, expected, text, existing)) {
+          if (finalCursor !== null) selectByOffsets(el, finalCursor, finalCursor);
           return { via: "execCommand", ok: true, degraded: false };
         }
         // execCommand 返回 true 却没改文本（焦点不在编辑器）：落到降级赋值
@@ -494,6 +508,7 @@ export function insertIntoComposer(
     }
     el.textContent = expected;
     dispatchInsertEvents(el, expected);
+    if (finalCursor !== null) selectByOffsets(el, finalCursor, finalCursor);
     return { via: "assign", ok: editableMatches(composer, expected, text, existing), degraded: true };
   } catch {
     return { via: "none", ok: false, degraded: false };

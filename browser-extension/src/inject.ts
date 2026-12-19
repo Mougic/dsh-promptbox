@@ -53,26 +53,6 @@ export function findSiteComposer(doc: Document, adapter: SiteAdapter): Composer 
   }
 }
 
-/** 按适配器锚点候选找注入锚点；找不到返回 null（锚定输入框父级或浮层） */
-export function findAnchor(doc: Document, adapter: SiteAdapter): HTMLElement | null {
-  for (const selector of adapter.anchorSelectors) {
-    try {
-      const el = Array.from(doc.querySelectorAll(selector)).find(isVisible);
-      if (el) return el as HTMLElement;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-export type EntryMode = "anchored" | "floating";
-
-/** 入口模式决策：有输入框或锚点就锚定在输入框旁，否则右下角浮层常驻 */
-export function decideEntryMode(composer: Composer | null, anchor: HTMLElement | null): EntryMode {
-  return composer || anchor ? "anchored" : "floating";
-}
-
 export interface InsertOutcome {
   /** composer=已填入输入框；clipboard=已复制待粘贴；none=两者都失败 */
   via: "composer" | "clipboard" | "none";
@@ -92,12 +72,14 @@ export async function attemptInsert(opts: {
   text: string;
   mode: "replace" | "append";
   snapshot?: ComposerSelection | null;
+  /** {cursor} 落点（插入文本内偏移） */
+  cursorOffset?: number | null;
   copyFn?: (text: string) => Promise<boolean>;
   doc?: Document;
 }): Promise<InsertOutcome> {
   const { composer, text, mode, snapshot } = opts;
   if (composer) {
-    const result = insertIntoComposer(composer, text, mode, snapshot);
+    const result = insertIntoComposer(composer, text, mode, snapshot, opts.cursorOffset);
     if (result.ok) {
       return {
         via: "composer",
